@@ -138,12 +138,17 @@ jobs:
 
   build-windows:
     needs: create-release
-    runs-on: windows-latest #-2022
+    runs-on: windows-2022 # windows-latest moves to newer compilers on its own. do not let that happen in a release
     steps:
       - uses: actions/checkout@v4
       - uses: ilammy/msvc-dev-cmd@v1 # for rc.exe
+      # static SDL3 is built from sources first. it is never cached in here: whatever gets signed comes from sources only
       - name: Build Windows
-        run: ./MAKE.bat
+        shell: cmd
+        run: MAKE.bat
+      - name: Check that no dlls are needed
+        shell: cmd
+        run: MAKE.bat deps
 
       # required for the artifact to be available on the GitHub server
       - name: upload-unsigned-artifact

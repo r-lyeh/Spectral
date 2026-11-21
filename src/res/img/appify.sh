@@ -108,6 +108,10 @@ cat <<EOF > "$APPDIR/Info.plist"
     <string>$APPNAME</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Used to take a picture for your avatar, only if you ask to</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Used to find friends to play with in your own network</string>
     <key>CFBundleSignature</key>
     <string>4242</string>
   </dict>

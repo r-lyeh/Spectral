@@ -1,0 +1,39 @@
+# Spectral regression suite. run: harness --suite src/tests/suite.txt [--update] [--pngdir DIR]
+# <model> <frames> <keys|-> <screen-hash> <vram-hash> <media|->
+# models: 16 48 128 129(pentagon) 200(+2) 210(+2A) 300(+3). keys: "frame:KEY,frame:KEY" (held 3 frames)
+# hashes are "?" until recorded with --update. review screenshots (--pngdir) before accepting new hashes.
+
+# cold boots
+16 200 - 13042b3567b87750 2b5d602bf8bf9c93 -
+48 200 - 13042b3567b87750 2b5d602bf8bf9c93 -
+128 200 - ae7633642e2bdf6c 7fe3528a632bd180 -
+129 200 - 099bd01c42b3d933 9f0e3e1f8a9e1c92 -
+200 200 - 226e00915ec900bf 7ad41c6b9478f16c -
+210 200 - 88f710d252572b51 0b54476e71b323ce -
+300 200 - 730a8f7a958bea60 2e1bfe336ad8e1e8 -
+
+# cpu
+48 600 - 88c8665785023e98 9331ad4e6033fe46 z80/z80bltst.tap
+48 600 - 41a4d4e47cbbe417 99faeb5381291437 z80/int_skip.tap
+48 1500 - c8d9ebb64dd28a80 93cdefd54dfa900d z80/woodster/z80tests.tap
+48 1500 - 43acb119a8460eb0 3ca29d6112e6378c z80/redcode/Z80 XCF Flavor.tap
+
+# tape loaders
+48 600 - 63254074619c52c3 ad174506303afdcb tape/polarity_loader.tap
+48 900 - aae33765c3ab0440 39dfa8d50f335a89 tape/Tape Test (2009-08-08)(Woodmass, Mark)[!].tap
+48 600 - 91ec66c42da2cc28 a62a03b6b28c0fe5 snowhold.tap
+
+# input
+48 300 - eed8a9c783b69944 235a943f831406e1 KeyJoyTest-v.003.025.z80
+
+# disciple: RUN boots GDOS from drive 1 (blank disk: no system file)
+48 1200 300:R,330:ENTER dd89b2e3ebd92ae0 f52c299e6be299ff disk/blank.mgt.zip
+128 1200 300:R,330:ENTER dd89b2e3ebd92ae0 f52c299e6be299ff disk/blank.mgt.zip
+129 300 - 099bd01c42b3d933 9f0e3e1f8a9e1c92 disk/blank.mgt.zip
+
+# multiface: red button on each model
+48 260 200:NMI 8b144c38b6c10a03 5a6ff07c0d40bf3f -
+128 260 200:NMI ca2956338050c72f 7834792f59f347fc -
+129 260 200:NMI 459df8fa3735af00 7283c29b74263056 -
+300 260 200:NMI f79a1568892b5856 f203d525130e29aa -
+300 400 200:NMI,260:R,300:ENTER 7fb2384d89968e4b a47e7ff736eab877 -
