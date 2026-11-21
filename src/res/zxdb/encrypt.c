@@ -3,7 +3,7 @@
 
 #include <stdlib.h>
 #include <stdio.h>
-#include "../../3rd_arc4.h"
+#include "../../core/3rd_arc4.h"
 
 unsigned char *readfile(const char *pathfile, int *size) {
     unsigned char *bin = 0;

@@ -10,16 +10,35 @@ cd `dirname $0`
 
 #echo $*
 
+# static SDL3. gets built from sources once, into .sdl3/ folder. set SDL3 env var to use your own prefix instead.
+SDL3_VERSION=3.4.18
+SDL3_COMMIT=829a65d769d935c4852f8159e964312c0957260a
+if [ "$1" = "server" ]; then # community server (chat, rankings). see src/net/server.c
+    cc src/net/server.c -o ./spectral-server -O2; exit $?
+fi
+
+sdl3() {
+    [ -n "$SDL3" ] && return
+    SDL3="$PWD/.sdl3"
+    [ -f "$SDL3/lib/libSDL3.a" ] && return
+    [ -d "$SDL3/src" ] || git clone --depth 1 -b release-$SDL3_VERSION https://github.com/libsdl-org/SDL "$SDL3/src" || exit 1
+    [ "$(git -C "$SDL3/src" rev-parse HEAD)" = "$SDL3_COMMIT" ] || { echo "unexpected SDL3 sources"; exit 1; }
+    cmake -S "$SDL3/src" -B "$SDL3/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$SDL3" -DCMAKE_INSTALL_LIBDIR=lib -DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TEST_LIBRARY=OFF $* || exit 1
+    cmake --build "$SDL3/build" --config Release --parallel && cmake --install "$SDL3/build" --config Release || exit 1
+}
+
 if [ "$(uname)" != "Darwin" ]; then
 
 # setup (ArchLinux) ----------------------------------------------------------
-[ ! -f ".setup" ] && [ -x "$(command -v pacman)"  ] && sudo pacman -Sy && sudo pacman -Sy --noconfirm gcc ninja && echo>.setup
+[ ! -f ".setup" ] && [ -x "$(command -v pacman)"  ] && sudo pacman -Sy && sudo pacman -Sy --noconfirm gcc upx cmake ninja pkgconf libx11 libxext libxrandr libxcursor libxfixes libxi libxss libxtst libxkbcommon wayland wayland-protocols libdecor mesa alsa-lib libpulse pipewire dbus ibus && echo>.setup
 # setup (Debian, Ubuntu, etc)
-[ ! -f ".setup" ] && [ -x "$(command -v apt-get)" ] && sudo apt-get -y update && sudo apt-get -y install gcc upx ninja-build libx11-dev gcc libgl1-mesa-dev libasound2-dev mesa-common-dev libudev-dev && echo>.setup
+[ ! -f ".setup" ] && [ -x "$(command -v apt-get)" ] && sudo apt-get -y update && sudo apt-get -y install gcc g++ upx cmake ninja-build pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libgl1-mesa-dev libegl1-mesa-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libibus-1.0-dev libudev-dev && echo>.setup
+
+sdl3
 
 # compile -------------------------------------------------------------------- do not use -O3 below. zxdb cache will contain 0-byte files otherwise.
-echo gcc src/app.c -I src -o ./Spectral.linux -O2 -DNDEBUG=3 -D_GNU_SOURCE -Wno-unused-result -Wno-unused-value -Wno-format -Wno-multichar -Wno-pointer-sign -Wno-string-plus-int -Wno-empty-body -lm -lX11 -lGL -lasound -lpthread -ludev $* || exit
-     gcc src/app.c -I src -o ./Spectral.linux -O2 -DNDEBUG=3 -D_GNU_SOURCE -Wno-unused-result -Wno-unused-value -Wno-format -Wno-multichar -Wno-pointer-sign -Wno-string-plus-int -Wno-empty-body -lm -lX11 -lGL -lasound -lpthread -ludev $* || exit
+echo gcc src/app.c -I src -I "$SDL3/include" -o ./Spectral.linux -O2 -DNDEBUG=3 -D_GNU_SOURCE -Wno-unused-result -Wno-unused-value -Wno-format -Wno-multichar -Wno-pointer-sign -Wno-string-plus-int -Wno-empty-body "$SDL3/lib/libSDL3.a" -lm -lpthread -ldl $* || exit
+     gcc src/app.c -I src -I "$SDL3/include" -o ./Spectral.linux -O2 -DNDEBUG=3 -D_GNU_SOURCE -Wno-unused-result -Wno-unused-value -Wno-format -Wno-multichar -Wno-pointer-sign -Wno-string-plus-int -Wno-empty-body "$SDL3/lib/libSDL3.a" -lm -lpthread -ldl $* || exit
 
 cp ./Spectral.linux SpectralNoZXDB.linux
 
@@ -45,7 +64,10 @@ if [ "$(uname)" = "Darwin" ]; then
 
 # compile --------------------------------------------------------------------
 export SDKROOT=$(xcrun --show-sdk-path)
-gcc -ObjC src/app.c -I src -o ./Spectral.osx -O3 -DNDEBUG=3 -Wno-unused-result -Wno-unused-value -Wno-format -Wno-multichar -Wno-pointer-sign -Wno-string-plus-int -Wno-empty-body -Wno-dangling-else -framework cocoa -framework iokit -framework CoreFoundation -framework CoreAudio -framework AudioToolbox -framework OpenGL -lm $* || exit
+[ -x "$(command -v cmake)" ] || brew install cmake
+sdl3
+# frameworks that SDL3 needs come from its .pc file. they are in "Libs:" if it is static only, or in "Libs.private:" otherwise
+gcc src/app.c -I src -I "$SDL3/include" -o ./Spectral.osx -O3 -DNDEBUG=3 -Wno-unused-result -Wno-unused-value -Wno-format -Wno-multichar -Wno-pointer-sign -Wno-string-plus-int -Wno-empty-body -Wno-dangling-else "$SDL3/lib/libSDL3.a" $(grep '^Libs' "$SDL3/lib/pkgconfig/sdl3.pc" | grep -oE -- '-Wl,-(weak_)?framework,[A-Za-z]+|-l[A-Za-z0-9]+' | grep -v SDL3) -lobjc -lm $* || exit
 
 # embed zxdb
 #src/res/embed.osx Spectral.osx @SpectralEmBeDdEd
@@ -86,13 +108,34 @@ if "%1"=="" (
 )
 
 if "%1"=="-h" (
-    echo make [asan^|dev^|opt^|rel] [compiler-flags]
+    echo make [asan^|dev^|opt^|rel^|suite^|server] [compiler-flags]
     exit /b
 )
 
 if "%1"=="cmd" (
     %ALL_FROM_2ND%
     exit /b
+)
+
+if "%1"=="suite" (
+    rem headless regression tests. see src\MODULES.md
+    cl /nologo src\tests\harness.c -I src /O2 /MT /DNDEBUG=3 /Feharness.exe || goto error
+    harness --suite src\tests\suite.txt
+    exit /b
+)
+
+if "%1"=="server" (
+    rem community server (chat, rankings). see src\net\server.c
+    cl /nologo src\net\server.c /O2 /MT /Fespectral-server.exe
+    exit /b
+)
+
+if "%1"=="deps" (
+    rem Spectral.exe is meant to be shared as it is: fail if it needs any dll that is not part of windows
+    dumpbin /nologo /dependents Spectral.exe || goto error
+    dumpbin /nologo /dependents Spectral.exe | findstr /i "SDL vcruntime msvcp ucrtbase api-ms-win-crt" && goto error
+    echo ok: no external dlls
+    exit /b 0
 )
 
 if "%1"=="test" (
@@ -216,10 +259,27 @@ rem X64 do not use /arch:AVX2 to maximize compatibility. see issue #4
 if "%__DOTNET_PREFERRED_BITNESS%"=="32" (set ARCH=/arch:SSE2) else (set ARCH=/arch:AVX)
 
 
+rem static SDL3 (headers in %SDL3%\sdl3\*.h, library in %SDL3%\sdl3\x64\SDL3-static.lib). no dll needed.
+rem gets built from sources into .sdl3\ folder if there is no ..\sdl3 folder. this is what CI does
+set SDL3_VERSION=3.4.18
+set SDL3_COMMIT=829a65d769d935c4852f8159e964312c0957260a
+if "%SDL3%"=="" (if exist "..\sdl3\sdl3\x64\SDL3-static.lib" (set "SDL3=..\sdl3") else (set "SDL3=.sdl3"))
+if not exist "!SDL3!\sdl3\x64\SDL3-static.lib" (
+    if not exist "!SDL3!\src" git clone --depth 1 -b release-%SDL3_VERSION% https://github.com/libsdl-org/SDL "!SDL3!\src" || goto error
+    git -C "!SDL3!\src" rev-parse HEAD | findstr /b /c:"%SDL3_COMMIT%" || goto error
+    cmake -S "!SDL3!\src" -B "!SDL3!\build" -A x64 -DSDL_TEST_LIBRARY=OFF -DSDL_SHARED=OFF -DSDL_STATIC=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded || goto error
+    set "CL=/MP"
+    cmake --build "!SDL3!\build" --config Release || goto error
+    set "CL="
+    if not exist "!SDL3!\sdl3\x64" mkdir "!SDL3!\sdl3\x64"
+    copy /y "!SDL3!\src\include\SDL3\*.h" "!SDL3!\sdl3" > nul || goto error
+    copy /y "!SDL3!\build\Release\SDL3-static.lib" "!SDL3!\sdl3\x64" > nul || goto error
+)
+
 rc /fo zxdb.res src\res\zxdb\app.rc
 
-echo !cc! src\app.c src\sys_window.cc zxdb.res -I src /FeSpectral.exe !ARCH! %ALL_FROM_2ND%
-     !cc! src\app.c src\sys_window.cc zxdb.res -I src /FeSpectral.exe !ARCH! %ALL_FROM_2ND% || goto error
+echo !cc! src\app.c src\backend\sys_window.cc zxdb.res "!SDL3!\sdl3\x64\SDL3-static.lib" -I src -I "!SDL3!" /FeSpectral.exe !ARCH! %ALL_FROM_2ND%
+     !cc! src\app.c src\backend\sys_window.cc zxdb.res "!SDL3!\sdl3\x64\SDL3-static.lib" -I src -I "!SDL3!" /FeSpectral.exe !ARCH! %ALL_FROM_2ND% || goto error
 
 del zxdb.res
 
@@ -251,7 +311,7 @@ ping -n 2 -w 1500 localhost > nul && rem wait 1s between 2 consecutive pings, so
 where /q rcedit-x64 || curl -LO https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe
 where /q rcedit-x64 && ^
 rcedit-x64 "Spectral.exe" --set-file-version "!year!.!month!.!today!.!today!!month!" && ^
-rcedit-x64 "Spectral.exe" --set-product-version "1.17" && ^
+rcedit-x64 "Spectral.exe" --set-product-version "2.00" && ^
 rcedit-x64 "Spectral.exe" --set-icon src\res\img\noto_1f47b.ico || goto error
 
 if "%__DOTNET_PREFERRED_BITNESS%"=="32" (

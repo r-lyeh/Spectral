@@ -5,7 +5,7 @@
 #define SQLITE_C 1
 #include "sqlite3.h"
 
-#ifndef __thread
+#if defined _MSC_VER && !defined __thread
 #define __thread __declspec(thread)
 #endif
 
@@ -17,6 +17,7 @@
 #endif
 
 #include <assert.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdbool.h>
 #define REALLOC realloc
@@ -32,12 +33,12 @@
 
 //#include "../../3rd.h"
 #define STB_SPRINTF_IMPLEMENTATION
-#include "../../3rd_stb_sprintf.h"
-#include "../../sys_xplat.h"
-#include "../../sys_string.h"
+#include "../../core/3rd_stb_sprintf.h"
+#include "../../core/sys_xplat.h"
+#include "../../core/sys_string.h"
 #include "sys_db.h"
-#include "../../sys_network.h"
-#include "../../sys_sleep.h"
+#include "../../core/sys_sleep.h"
+#include "../../net/sys_network.h"
 
 #include "zx_db.h"
 

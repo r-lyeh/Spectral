@@ -7,7 +7,7 @@ int _getch();
 #define fileno  _fileno  // fucking m$
 */
 
-/* planned for v1.18
+/* planned for v2.00
 
 - [ ] irc/lobby (mount server)
 - [ ] <3<3<3 rating system
@@ -327,7 +327,7 @@ void loggers(int m);
 // [ ] XL1 (Compilation)
 #endif
 
-#define SPECTRAL "v1.17"
+#define SPECTRAL "v2.00"
 
 #ifndef DEV
 #if NDEBUG >= 2
@@ -438,9 +438,6 @@ void loggers(int m);
 #include <ctype.h>
 #include <time.h>
 
-// 384x304 to fit border_break.trd resolution
-enum { _256 = 384, _255 = _256-1, _257 = _256+1, _32 = (_256-256)/2 };
-enum { _192 = 304-1, _191 = _192-1, _193 = _192+1, _24 = (_192-192)/2 }; //-1 to address partial bottom line in P128
 
 extern struct Tigr* app;
 #define _319 (_320-1)
@@ -451,16 +448,16 @@ extern struct Tigr* app;
 #define _241 (_240+1)
 
 #include "3rd.h"
-#include "emu.h"
 #include "sys.h"
-#include "zx.h"
-#include "app.h"
+#include "zx/emu.h"
+#include "zx/zx.h"
+#undef play // see zx/emu.h
+#include "ui/zx_ui.h"
+#include "gallery/zx_db.h"
+#include "app/app.h"
 
-enum { OVERLAY_ALPHA = 96 };
-window *app, *canvas, *ui, *dbg, *overlay, *dialog;
-int do_overlay;
+window *app, *canvas, *ui, *dbg, *dialog;
 
-#include "app_chat.h"
 //#include "res/maps/maps.h" // extra gamemap infos from pavero's site
 
 
@@ -510,8 +507,9 @@ int screenshot(const char *filename, Tigr *app) {
     // escape invalid chars in filenames
     filename = va("%s", filename);
     for( const char *forbidden = "<>:\"/\\|?*"; *forbidden; ++forbidden ) {
-        char mask[2] = "-"; mask[0] = *forbidden;
-        replace((char*)filename, ":", "-");
+        char mask[2] = "-";
+        char match[2] = ""; match[0] = *forbidden;
+        replace((char*)filename, match, mask);
     }
 
     uint16_t count = file_counter(SLOT_PNG);
@@ -582,9 +580,10 @@ int load_config() {
         unsigned char *fx = readfile(".Spectral/Spectral.fx", &size);
         ZX_SHADED *= fx && size ? load_shaderbin(fx, size), free(fx), 1 : 0;
         // load custom palette. revert option if file cannot be loaded or does not exist
-        if( ZX_PALETTE == ZX_PALETTE_EXTERNAL ) {
+        {
         unsigned char *pal = readfile(".Spectral/Spectral.pal", &size);
-        ZX_PALETTE *= pal && size ? pal_loadbin(pal, size), free(pal), 1 : 0;
+        int ok = pal && size && pal_loadbin(pal, size); if( pal ) free(pal);
+        if( ZX_PALETTE == ZX_PALETTE_EXTERNAL && !ok ) ZX_PALETTE = 0;
         }
     }
     {
@@ -602,54 +601,53 @@ int load_config() {
 }
 
 
-bool load_overlay_rgba(const rgba *bitmap, unsigned w, unsigned h) {
-    extern window *overlay;
-
-    if( bitmap ) {
-        if(overlay) tigrFree(overlay);
-        overlay = tigrBitmap(w,h);
-        memcpy(overlay->pix, bitmap, w * h * 4);
-
-        tigrRenderInitMap();
-        return true;
-    }
-
-    return false;
-}
-bool load_overlay(const void *data, int len) {
-    unsigned w, h;
-    if( ui_image_info(data,len,&w,&h) ) {
-        rgba *bitmap = ui_image(data,len,w,h,0);
-        if( bitmap ) {
-            bool rc = load_overlay_rgba(bitmap, w, h);
-            free( bitmap );
-            return rc;
-        }
-    }
-    return false;
-}
-
+static float dt;     // seconds taken by last frame
+static double timer; // seconds that tape has been playing
 int desktop_w, desktop_h;
+int app_recreate(int gl);
 int app_wouldfit(int zoom) { // given some zoom level, check whether an upcoming window would fit desktop size
     if(zoom>4) zoom=8;
     return 1; // unlock all zoom levels unconditionally
     float scale = 0.90; // 0.90 to allow for some boundary clipping
     return (zoom * _256 * scale) <= desktop_w && (zoom * _192 * scale) <= desktop_h;
 }
+void app_reicon() { // use icon from external file, if any
+    window_replace_icons(va("%.*s.ico", (int)strlen(__argv[0])-4*!!strendi(__argv[0], ".exe"), __argv[0]));
+}
 int app_resize() {
     if(ui) tigrFree(ui);            ui = tigrBitmap(_320, _240);
     if(dbg) tigrFree(dbg);          dbg = tigrBitmap(_320, _240);
-    if(overlay) tigrFree(overlay);  overlay = tigrBitmap(_320, _240); do_overlay = 0;
     if(dialog) tigrFree(dialog);    dialog = tigrBitmap(_320, _240);
     tigrClear(app, tigrRGB(0,0,0));
     return 1;
 }
 void app_apply_shader() {
-    if( ZX_SHADED && ZX_CRT ) ZX_SHADED = ZX_CRT = 0, alert("Both internal+external shaders are not yet supported.");
-    if( ZX_SHADED ) ZX_SHADED = !!is_file(".Spectral/Spectral.fx");
-    if( ZX_SHADED ) ZX_CRT = 0;
-    if( ZX_CRT ) ZX_SHADED = 0;
-    crt(ZX_SHADED ? shader : ZX_CRT ? shader_spectral : shader_tigr);
+    if( ZX_SHADED ) ZX_SHADED = shader || is_file(".Spectral/Spectral.fx");
+    if( ZX_SHADED && !shader ) ZX_SHADED = load_shader(".Spectral/Spectral.fx");
+    int fx = ZX_SHADED ? VIDEO_FX_USER : ZX_CRT == 2 ? VIDEO_FX_PALTV : ZX_CRT ? VIDEO_FX_CRT : VIDEO_FX_PLAIN;
+
+    // user shaders need an OpenGL window
+    if( video_needs(fx) == VIDEO_GL && video.api != VIDEO_GL ) app_recreate(1);
+
+    if( !video_effect(fx, shader) ) {
+        char *error = va("Cannot use this shader:\n\n%s", video.error);
+        ZX_SHADED = 0;
+        video_effect(ZX_CRT ? VIDEO_FX_CRT : VIDEO_FX_PLAIN, NULL);
+        alert(error);
+    }
+}
+int tv_mode() { // 0:off, 1:crt, 2:rf, 3:rf+crt, 4:external shader, 5:pal composite
+    return ZX_SHADED ? 4 : ZX_CRT == 2 ? 5 : ZX_RF << 1 | ZX_CRT;
+}
+void tv_setmode(int mode) {
+    ZX_SHADED = mode == 4;
+    ZX_CRT = mode == 5 ? 2 : mode < 4 ? mode & 1 : 0;
+    ZX_RF = mode < 4 ? mode >> 1 : 0;
+    app_apply_shader();
+}
+void app_plug_multiface() {
+    if( multiface_active ) multiface_pageout();
+    multiface_reset(1);
 }
 void app_browse_shader() {
     const char *file = app_loadfile(ZX_FOLDER);
@@ -660,9 +658,20 @@ void app_browse_shader() {
         }
     }
 }
+int app_recreate(int gl) { // same window, different video driver
+    int x, y, fs = window_fullscreen(), placed = SDL_GetWindowPosition(os.win, &x, &y);
+    char *title = strdup(window_title(NULL));
+    window_destroy(app);
+    app = window_create(_256, _192, title, fs, ZX_ZOOM, gl);
+    if( !app ) die("cannot create app window");
+    if( placed && !fs ) SDL_SetWindowPosition(os.win, x, y);
+    free(title);
+    app_reicon();
+    return app_resize();
+}
 int app_create(const char *title, int fs, int zoom) {
     if(zoom>4) zoom=8;
-    tigrGetDesktop(&desktop_w, &desktop_h);
+    window_desktop(&desktop_w, &desktop_h);
     while( !app_wouldfit(zoom) ) zoom--;
     zoom += !zoom;
 
@@ -670,23 +679,13 @@ int app_create(const char *title, int fs, int zoom) {
         // do nothing
     } else {
         // force change view
-        if(app) tigrFree(app);          app = tigrWindow(_256, _192, title, window_flags(fs, zoom));  // _32+256+_32, (_24+192+_24),
-
-#ifdef _WIN32
-        window_replace_icons((HWND)app->handle, va("%.*s.ico", strlen(__argv[0])-4*!!strendi(__argv[0], ".exe"), __argv[0]));
-#endif
-
-        // postfx. reloads user shader too
-        #if 0
-        if( ZX_SHADER && ZX_SHADER[0] )
-            if( !load_shader( ZX_SHADER ) )
-                free(ZX_SHADER), ZX_SHADER = 0, ZX_SHADED = 0;
-        #endif
-
+        if( app ) window_destroy(app);
+        app = window_create(_256, _192, title, fs, zoom, 0);
+        if( !app ) return 0;
+        app_reicon();
+        app_resize();
         app_apply_shader();
 
-        //
-        app_resize();
     }
 
     return !!app;
@@ -826,63 +825,33 @@ const char *commands[] = {
     "",
     "TURB:Toggle TurboROM\n0:off, 1:TurboROM .tap loader",
     "▒",
-    "  TV:Toggle TV mode\n0:off, 1:crt, 2:rf, 3:rf+crt",
+    "  TV:Toggle TV mode\n0:off, 1:crt, 2:rf, 3:rf+crt, 4:.fx shader, 5:pal composite",
     "U",
     " ULA:Toggle ULAplus\n0:off, 1:on, 2:on+ultrawide",
     "",
     "WIPE:Clear Medias",
+    DISK_STR, // add new commands here: positions are saved in .ini file
+    "FLIP:Flip disk/tape side",
+    TAPE_STR,
+    "TLST:Tape contents",
+    PACMAN_STR,
+    "CHAT:Lobby",
+    "i",
+    "INST:Instructions",
+    "+",
+    "MAPS:Map",
+    PLAY_STR,
+    "TAPE:Play or stop tape",
+    FOLDER_STR,
+    "INSE:Insert another tape or disk, without a reset",
+    DISK_STR,
+    "SAVS:Save and load menu",
+    "♬",
+    "MUTE:Toggle sound\n0:on, 1:off",
 //  "X",
 //  "POKE:",
 };
 
-void vk_redefine2(const char *arg) {
-    int vk, cmd, replace;
-    if( sscanf(arg, "%d %d", &vk, &cmd)) {
-        replace = vk < 0;
-        vk = abs(vk);
-
-        int in_use = 0;
-        for( int j = 0; j < countof(ZX_FN); ++j ) in_use |= ( j != vk && cmd == ZX_FN[j] );
-        if( cmd && in_use && !replace ) {
-            ui_dialog_new(NULL);
-            ui_dialog_option(0, "Command already bound to another key. Assign anyways?\n", NULL, 0,NULL);
-            ui_dialog_separator();
-            ui_dialog_option_ex(1, "Yes, continue\n", NULL, vk_redefine2,va("-%s",arg));
-            ui_dialog_option(1, "Cancel\n", NULL, 0,NULL);
-        }
-        else {
-            ZX_FN[vk] = cmd;
-        }
-    }
-}
-void vk_redefine(unsigned vk) { // 0=ESC,1..12=F1..F12
-    ui_dialog_new(va("- Bind command to \5%s\7 key -\n",ZX_FN_STR[vk]));
-    enum { COLUMNS = 3 };
-    int num_commands = countof(commands)/2;
-    for( int i = 0; i < num_commands; ++i ) {
-        const char *icon = commands[i*2+0];
-        const char *info = commands[i*2+1];
-        union { struct { byte a,b,c,d; }; unsigned fourcc; } tag;
-        tag.fourcc = bswap32(*((unsigned*)info));
-        tag.a *= tag.a != 0x20;
-        tag.b *= tag.b != 0x20;
-        tag.c *= tag.c != 0x20;
-        tag.d *= tag.d != 0x20;
-
-        int in_use = 0;
-        for( int j = 0; j < countof(ZX_FN); ++j ) in_use |= ( j != vk && tag.fourcc == ZX_FN[j] );
-
-        int lf = !((i+1)%COLUMNS);
-        char *hint = va("%s",info+5); if(strchr(hint,'\n')) *strchr(hint,'\n') = '\0';
-        ui_dialog_option_ex(1,va("%c%s %.*s%s",in_use ? '\2' : tag.fourcc == ZX_FN[vk] ? '\5':'\7',icon,4,info, lf ? "\n":""),hint,vk_redefine2,va("%d %d",vk,tag.fourcc));
-    }
-    for( int i = COLUMNS-(num_commands%COLUMNS); i--; ) {
-        ui_dialog_option_ex(0,i?"      ":"      \n",NULL,0,0);
-    }
-    ui_dialog_separator();
-    ui_dialog_option_ex(1,"Reset\n",NULL,vk_redefine2,va("%d %d",vk,0));
-    ui_dialog_option(1,"Cancel\n",NULL,0,0);
-}
 int vk_find( int vk ) {
     union { struct { uint8_t d,c,b,a; }; unsigned u; } x; x.u = bswap32(vk);
     x.a += ' ' * !x.a;
@@ -897,6 +866,11 @@ int vk_find( int vk ) {
     }
     return -1;
 }
+
+void titlebar(const char *filename);
+#include "app/menu.h"
+#include "app/menu_games.h"
+
 void input() {
     // pc gamepads
     gamepad(0);
@@ -911,6 +885,8 @@ void input() {
 
     // zx clipboard
     if(nextkey>0) ZXKey((nextkey&255)-1),nextkey=nextkey>>8;
+
+    if( menu_pad_listening ) return; // menu is waiting for a key
 
     // zx joysticks: autofire
     static byte frameJ[5] = {0};
@@ -946,7 +922,7 @@ void input() {
         //
         const unsigned pad = gamepad3(G, ZX_JOYSTICKS_DEADZONE[G][0]/100.f, ZX_JOYSTICKS_DEADZONE[G][1]/100.f);
         has_pad |= pad;
-        if( !pad ) continue;
+        if( !pad || (G == 1 && menu.pad_wait) ) continue; // buttons that were used in the menu
 
         // set joystick inputs
         //int L = pad&1, R = pad&2, U = pad&4, D = pad&8, F = !!(pad&16), 
@@ -993,7 +969,7 @@ void input() {
 
                 static byte delay = 0; delay = (delay+1) & 7; if(!delay)
                 while( !chr && *utf8 ) // bypass bad encodings
-                    utf8 = (char *)extract_utf32(utf8, &chr);
+                    utf8 = (char *)extract_utf32(utf8, &chr), utf8 += !chr;
 
                 if( !*utf8 )
                     free(app_clipboard), app_clipboard = 0, utf8 = 0;
@@ -1065,9 +1041,17 @@ void input() {
     // prepare command keys
 
     #define KEYBINDING(N) \
-    if( key_longpress( TK_F##N) ) cmdkey = 'F00' + N; /*vk_redefine(N);*/ \
-    else \
-    if( key_released(  TK_F##N) ) if(!/*dialog_*/num_options) if((cmdkey = ZX_FN[N]) == 0) cmdkey = 'F00' + N;
+    if( !num_options && !ZX_PLAYER && !key_held(TK_ALT) ) { \
+        if( key_longpress( TK_F##N) ) menu.key = N, menu_push(PG_KEY), longpress = N; \
+        else if( key_released( TK_F##N) ) { \
+            if( longpress == N ) longpress = 0; \
+            else if( menu_page() == PG_KEYS ) menu.sel[PG_KEYS] = N-1; \
+            else if( N == 2 && menu_page() == PG_GAMES && games_.tab == TAB_FILES ) games_rename(); \
+            else if( ZX_FN[N] ) menu.hotkey = cmdkey = ZX_FN[N]; \
+            else menu.key = N, menu_push(PG_KEY); \
+        } \
+    }
+    static int longpress = 0; // key that opened its own page, instead of doing whatever it does
 
     KEYBINDING( 1);
     KEYBINDING( 2);
@@ -1086,18 +1070,6 @@ void input() {
 
 
 
-void help() {
-    int total = numok+numwarn+numerr;
-
-    ui_dialog_new(NULL);
-    ui_dialog_option(0,"<Spectral " SPECTRAL " (Public Domain).\n",NULL, 0,NULL );
-    ui_dialog_option(1,"<https://spectral.zxe.io\n\n",NULL, 'LINK',"https://spectral.zxe.io" );
-    ui_dialog_option(0,va("<ZXDB Library %s: %d entries\n",ZXDB_VERSION + countof("version"),zxdb_count()), NULL, 0,NULL );
-    ui_dialog_option(0,va("<Local Library: %d games found (%d%%%% ✓)\n\n",numgames, 100 - (numerr * 100 / (total + !total))), NULL, 0,NULL );
-    ui_dialog_option(0,"\n",NULL, 0,NULL );
-    ui_dialog_ok();
-}
-
 void titlebar(const char *filename) {
     filename = filename ? filename : "";
     const char *basename = strrchr(filename, '/'); basename += !!basename;
@@ -1111,847 +1083,24 @@ void titlebar(const char *filename) {
     (free(ZX_TITLE), ZX_TITLE = strdup(title));
 }
 
-void draw_ui() {
-
-    enum { UI_X = 0, UI_Y = 0 };
-
-    // draw_compatibility_stats(ui);
-
-    // ui
-    int UI_LINE1 = (ZX_CRT ? 2 : 0); // first visible line
-
-    struct mouse m = mouse();
-    if( m.cursor == 0 ) {
-        m.x = _320/2, m.y = _240/2; // ignore mouse; already clipped & hidden (in-game)
-    }
-
-    // ui animation
-    enum { _60 = 58+8-4 }; // 256/4 + 1 - 5
-    int hovering_border = !browser && !do_overlay && (m.x > (_320 - _60) || m.x < _60 );
-    static float smooth; do_once smooth = hovering_border;
-    smooth = smooth * 0.75 + hovering_border * 0.25;
-    // left panel: game options
-    if( smooth > 0.1 )
-    {
-        {
-            // draw black panel
-            TPixel transp = { 0,0,0, 192 * smooth };
-            tigrFillRect(ui, -1,-1, smooth * _60, _240+2, transp);
-            tigrLine(ui, smooth * _60-2,-1,smooth * _60-2,_240+2, ((TPixel){255,255,255,240*smooth}));
-        }
-
-        // left panel
-        float chr_x = REMAP(smooth,0,1,-6,0.5) * 11, chr_y = REMAP(smooth,0,1,-4,2.5+1-0.5) * 11 + 2;
-        int right = chr_x+8*4-4;
-//        int bottom = chr_y+8*31.0-1;
-        int bottom = _240-11*4.5+chr_y; // +8*31.0-1;
-
-        ui_at(ui,chr_x-2,chr_y-11*2.5-2-1-2);
-        //ui_at(ui, chr_x, chr_y);
-        if( ZX_BROWSER == 1 ) {
-            // ZXDB builds
-            if( ui_click(browser ? "Resume" : "Pause", browser ? PLAY_STR : PAUSE_STR) ) cmdkey = 'GAME'; // browser ^= 1, ui_dialog_new(NULL);
-        } else {
-            // NOZXDB builds
-            if( !numgames )
-            if( ui_click("- Scan games folder -", "%c\n", FOLDER_CHR) ) cmdkey = 'SCAN';
-            if(  numgames )
-            if( ui_click(browser ? "Resume" : "Pause", browser ? PLAY_STR : PAUSE_STR) ) cmdkey = 'GAME'; // browser ^= 1, ui_dialog_new(NULL);
-        }
-
-        // tape controls, top-left
-        if( 0 && tape_inserted() ) {
-            ui_at(ui,chr_x-4+1+1,chr_y-11*2-4+1);
-            ui_label("     \f\f");
-            // ui_at(ui,chr_x-4+1+1,bottom+1);
-            //if( ui_click(NULL, REVPLAY_STR "\b\b\b" REVPLAY_STR "\f") ) cmdkey = 'PREV';
-            if( ui_click(tape_playing() ? "Stop tape" : "Play tape", tape_playing() ? "■"/*PLAY_STR*/ "\f" : PLAY_STR "\b\b\b" PLAY_STR "\f" ) ) cmdkey = tape_playing() ? 'STOP' : 'PLAY';
-            //if( ui_click(NULL, PLAY_STR "\b\b\b" PLAY_STR) ) cmdkey = 'NEXT';
-        }
-
-        // top-left zxdb column
-        ui_at(ui,chr_x,chr_y);
-
-        int len;
-
-        if( ZXDB.ids[0] ) {
-
-        const char *roles[] = {
-            ['?'] = "",
-            ['C'] = "Code: ",
-            ['D'] = "Design: ",
-            ['G'] = "Graphics: ",
-            ['A'] = "Inlay: ",
-            ['V'] = "Levels: ",
-            ['S'] = "Screen: ",
-            ['T'] = "Translation: ",
-            ['M'] = "Music: ",
-            ['X'] = "Sound Effects: ",
-            ['W'] = "Story Writing: ",
-        };
-
-#if 0
-        int starred = 0;
-        int flagged = 0, color = flagged == 0 ? 7 : flagged == 3 ? 4 : flagged == 1 ? 6 : 2;
-        if( ui_click("-Toggle compatibility flags-\n\2fail\7, \6warn\7, \4good", va("%c%s", color, flagged == 0 || flagged == 3 ? "✓":"╳")) )
-            ;
-        if( ui_click("-Toggle bookmark-", "\f\f\f\f" LOVE2_STR "\f\f" LOVE1_STR  "\f\f" LOVE0_STR "\n") )
-            ;
-#endif
-
-        // zxdb
-        if( ui_click(va("- %s -", ZXDB.ids[0]), "ZXDB"));
-        {
-        char *link = va("- Visit game page -\nhttps://spectrumcomputing.co.uk/entry/%s", ZXDB.ids[0]);
-        if( ui_click(link, "\f\f\x19\n")) visit(link + countof("- Visit game page-\n"));
-        }
-        if( ui_click(va("- %s -", ZXDB.ids[2]), "Title\n"));
-        if( ZXDB.ids[3][0] )
-        if( ui_click(va("- %s -", ZXDB.ids[3]), "Alias\n"));
-        if( ui_click(va("- %s -", ZXDB.ids[1]), "Year\n"));
-        if( ui_click(va("- %s -", ZXDB.ids[4]), "Brand\n"));
-
-        if( ui_click(va("- %s -", ZXDB.ids[7] + strspn(ZXDB.ids[7],"0123456789")), "Genre\n"));
-        if( ZXDB.ids[6][0] && ui_click(va("- %s -", ZXDB.ids[6]), "Score\n"));
-
-        if( ZXDB.authors[0] ) {
-            if( ZXDB.authors[1] ) {
-                char text[(1+9)*64] = {0}, *ptr = text;
-                for( int i = 0; i < 9/*countof(ZXDB.authors)*/; ++i ) {
-                    if( i == 0 )
-                        ptr += snprintf(ptr, 64, "- Credits -\n");
-                    if( ZXDB.authors[i] )
-                        ptr += snprintf(ptr, 64, "%s%s\n",roles[ZXDB.authors[i][0]],ZXDB.authors[i]+1);
-                }
-                if( ui_click(text, "Team\n"));
-            } else {
-                int i = 0;
-                if( ui_click(va("- %s%s -",roles[ZXDB.authors[i][0]],ZXDB.authors[i]+1), "Author\n"));
-            }
-        }
-
-        if( ZXDB.ids[8] )
-        if( ui_click(ZXDB.ids[8], "Tags\n"));
-//          if( ui_click("- AY Sound -", "Feat.\n"));
-//          if( ui_click("- Multicolour (Rainbow Graphics) -", "Feat.\n"));
-
-        if( ui_click(va("- %s -", strchr(ZXDB.ids[5], ',')+1), "Model\n"));
-        if( ui_click("- Select media -", "Media\n")) cmdkey = 'LIST', cmdarg = va("#%s", ZXDB.ids[0]);
-
-        if( zxdb_url(ZXDB, "inlay") && ui_click("- Toggle Inlay -", "Inlay\n")) { // @todo: include scanned instructions and tape scan
-            for( char *data = zxdb_download(ZXDB,zxdb_url(ZXDB, "inlay"), &len); data; free(data), data = 0 ) {
-                do_overlay ^= 1;
-                tigrClear(overlay, !do_overlay ? tigrRGBA(0,0,0,0) : tigrRGBA(0,0,0,OVERLAY_ALPHA));
-                if( do_overlay ) {
-                    load_overlay(data,len);
-                }
-            }
-        }
-        if( zxdb_url(ZXDB, "screen") && ui_click("- Toggle Screen$ -", "Screen\n")) {
-            for( char *data = zxdb_download(ZXDB,zxdb_url(ZXDB, "screen"), &len); data; free(data), data = 0 ) {
-                //if( len == 6912 ) memcpy(VRAM, data, len);
-                if( len == 6912 ) {
-                    rgba *tx = thumbnail(data, len, 1, false);
-
-                    do_overlay ^= 1;
-                    tigrClear(overlay, !do_overlay ? tigrRGBA(0,0,0,0) : tigrRGBA(0,0,0,OVERLAY_ALPHA));
-                    if( do_overlay ) {
-                        load_overlay_rgba(tx,256,192);
-                        free(tx);
-                    }
-                }
-            }
-        }
-        if( zxdb_url(ZXDB, "ay") && ui_click("- Toggle Music Tracks -", "Tunes\n")) {
-            // use loading screen as a background
-            int scrlen; char *scrdata = zxdb_download(ZXDB,zxdb_url(ZXDB, "screen"), &scrlen);
-
-            // load & play tune
-            for( char *data = zxdb_download(ZXDB,zxdb_url(ZXDB, "ay"), &len); data; free(data), data = 0 ) {
-                zxdb_unpack2(&data, &len);
-                loadbin(data, len, false);
-            }
-
-            if( scrlen == 6912 ) memcpy(VRAM, scrdata, scrlen);
-            free(scrdata);
-        }
-        static int timer = 0; timer = (timer + 1) % 100;
-        if( zxdb_url(ZXDB, "mp3") && ui_click("- Toggle Bonus Track(s) -", va("Bonus%s\n", !play_findvoice('mp3') ? "" : (timer > 50) * 2 + "\f\f\f\f♬"/*♪"*/))) {
-            cmdkey = 'MP3L'; // mp3 list
-        }
-        if( zxdb_url(ZXDB, "poke") && ui_click("- Enable Cheats -", "Cheats\n") ) {
-            for( char *data = zxdb_download(ZXDB,zxdb_url(ZXDB, "poke"), &len); data; free(data), data = 0 ) {
-                zxdb_unpack2(&data, &len);
-                loadbin(data, len, false);
-            }
-        }
-        if( zxdb_url(ZXDB, "map") && ui_click("- Toggle Game Map -", "Maps\n")) {
-            const char *url = zxdb_url(ZXDB, "png|map"); // check colorful png maps first
-            if(!url) url = zxdb_url(ZXDB, "map"); // else try regular jpg scanned maps
-            for( char *data = zxdb_download(ZXDB,url,&len); data; free(data), data = 0 ) {
-                do_overlay ^= 1;
-                tigrClear(overlay, !do_overlay ? tigrRGBA(0,0,0,0) : tigrRGBA(0,0,0,OVERLAY_ALPHA));
-                if( do_overlay ) {
-                    load_overlay(data, len);
-                }
-            }
-        }
-        if( zxdb_url(ZXDB, "instructions") && ui_click("- Toggle Instructions -", "Help\n")) { // @todo: word wrap maybe. see Afterburner for a good test case
-            for( char *data = zxdb_download(ZXDB,zxdb_url(ZXDB, "instructions"), &len); data; free(data), data = 0 ) {
-
-                // unpack if needed (see: IndianaJonesAndTheLastCrusade)
-                zxdb_unpack2(&data, &len);
-
-                do_overlay ^= 1;
-                tigrClear(ui, !do_overlay ? tigrRGBA(0,0,0,0) : tigrRGBA(0,0,0,OVERLAY_ALPHA));
-                if( do_overlay ) {
-                    const char *text = replace((char*)as_utf8(data), "\t", " ");
-
-                    int dims = (ui_monospaced = 1, ui_print(NULL, 4,4, ui_colors, text));
-                    int w = dims & 0xFFFF;
-                    int h = dims >> 16;
-                    w = w < _320 ? _320 : w + 16-(w%16);
-                    h = h < _240 ? _240 : h + 16-(h%16);
-
-                    tigrFree(overlay);
-                    overlay = tigrBitmap(w, h);
-
-                    (ui_monospaced = 1, ui_print(overlay, 4,4, ui_colors, text));
-
-                    tigrRenderInitMap();
-                }
-            }
-        }
-
-        // mags reviews
-        // netplay lobby
-        }
-    }
-
-    // lmb: default mode
-    static int lmb_prev = 0, lmb_then = 0, lmb_now = 0;
-    lmb_prev = lmb_then;
-    lmb_then = lmb_now;
-    lmb_now = m.lb;
-    int lmb_up = lmb_then > lmb_now;
-
-    // rmb: expert mode
-    static int rmb_prev = 0, rmb_then = 0, rmb_now = 0;
-    rmb_prev = rmb_then;
-    rmb_then = rmb_now;
-    rmb_now = m.rb;
-    int rmb_held = rmb_now, rmb_up = rmb_prev;
-
-    int shift = key_pressed( TK_SHIFT);
-
-    // right panel: emulator options
-    if( 1 )
-    {
-        int chr_x = REMAP(smooth,0,1,_320+11,_320-6*11) + 0, chr_y = REMAP(smooth,0,1,-4,2.5) * 11;
-        int right = chr_x+8*4-4;
-        int bottom = _240-11*(4+0.5*tape_inserted())+chr_y; // +8*31.0-1;
-
-        {
-            // draw black panel
-            TPixel transp = { 0,0,0, 192 * smooth };
-            tigrFillRect(ui, REMAP(smooth,0,1,_320,_320-_60), -1, _320*1/2, _240+2, transp);
-            tigrLine(ui, REMAP(smooth,0,1,_320,_320-_60)+1,-1,REMAP(smooth,0,1,_320,_320-_60)+1,_240+2, ((TPixel){255,255,255,240*smooth}));
-        }
-
-        // bat anim
-        static byte about = 0, frames = 26;
-        static const char *abouts[] = {"",""};
-        const char *bat = abouts[(about = (about+1)%frames) / (frames/2)];
-
-        ui_at(ui,chr_x - 8,chr_y-11*2-2-1);
-        ui_y++;
-        if( ui_click("- Frames per second -\nClick to toggle max speed", "\b%s\f%d", bat, (int)ZX_FPS) ) cmdkey = 'MAX';
-        ui_y--;
-
-        ui_x = chr_x + (ZX_FULLSCREEN ? 2 : 3) * 8;
-        if( ui_click("- Screenshot -\n(Right-click captures UI)", "%c", SNAP_CHR) ) cmdkey = rmb_up ? 'PIC_':'PIC'; // send screenshot command
-        if( ui_click("- VideoREC -\n(Right-click records UI)", "\f\f" REC_STR "\f" )) cmdkey = rmb_up ? 'REC_':'REC';
-        if( ZX_FULLSCREEN ) if( ui_click("- Quit Spectral -", "╳") ) cmdkey = 'QUIT';
-
-        ///if( ui_press("- Full Throttle -\n(hold)", "%c\b\b\b%c\b\b\b%c%d\n\n", PLAY_CHR,PLAY_CHR,PLAY_CHR,(int)fps) ) cmdkey = 'MAX';
-
-        ui_at(ui,chr_x - 4/*ui_x - 8*/,ui_y + 11*3);
-
-        ui_y-=1*0;
-          if( ui_click("- Reset -\n(Right-click for  Magic button [NMI])", "🗲\f\f"/**/) || (ui_hover && m.lb) ) if(rmb_up) cmdkey = 'NMI'; else {
-                if((ui_hover && m.lb)) {
-                    // black snow
-                    for(int i = 0; i < app->w*app->h; ++i) {
-                        unsigned l = rand()&0xf;
-                        app->pix[i] = tigrRGBA(l,l,l,255);
-                    }
-                    // corrupt bytes in vram+basic and basic
-                    for( byte *p = &VRAM[ rand64() % (6912+768) ], *e = p + (rand64()&3)+1 ; p < e; ++p) *p |= rand64()&255; 
-                    for( byte *p = &VRAM[ 6144 + rand64() % 768 ], *e = p + (rand64()&3)+1 ; p < e; ++p) *p |= *e&255; 
-                    // halt emulation while the fx is active
-                    PC(cpu) = 0;
-                }
-                else {
-                    rom_restore();
-//                    cmdkey = ZX_AUTOLOAD ? 'WIPE' : 'BOOT';
-                    cmdkey = 'BOOT'; //'MODE', cmdarg = va("%d",ZX+ZX_PENTAGON);
-                }
-          }
-//        if( ui_click("- Clear Medias -", "\f\f") ) cmdkey = 'WIPE';
-        ui_y+=1*0;
-
-        const int zxmodes[] = {[0]=16,[1]=48,[2]=128,[3]=200,[4]=210,[5]=300,[6]=128|1,[16]=0,[48]=1,[128]=2,[200]=3,[210]=4,[300]=5,[128|1]=6};
-        static int zx_prev1, zx_prev2; do_once zx_prev1 = zx_prev2 = zxmodes[ZX|ZX_PENTAGON];
-        if( zx_prev1 != zx_prev2 ) if( !lmb_now ) cmdkey = 'MODE', cmdarg = va("%d", zxmodes[zx_prev2 = zx_prev1]);
-
-        const int z80modes[] = {[0]=50,[1]=60,[2]=100,[3]=120,[4]=150,[5]=200,[6]=400,[50]=0,[60]=1,[100]=2,[120]=3,[150]=4,[200]=5,[400]=6};
-        static int z80_prev1, z80_prev2; do_once z80_prev1 = z80_prev2 = z80modes[ZX_FPSMUL];
-        if( z80_prev1 != z80_prev2 ) if( !lmb_now ) cmdkey = 'CPU', cmdarg = va("%d", z80modes[z80_prev2 = z80_prev1]);
-
-        static int zx_rom = 0, zx_prev = 0; do_once zx_rom = zx_prev = 0;
-        if(zx_rom!=zx_prev) alert("rom changed"), zx_prev = zx_rom;
-
-        const char *models[] = { [1]=" 16K",[3]=" 48K",[8]="128K",[9]="P128",[12]=" +2",[13]=" +2A",[18]=" +3" };
-        if( ui_click(rmb_held*17+"- Toggle Model -\0- Toggle Model -\n16, 48, 128, +2, +2A, +3, Pentagon\n", "%s%s\n\n",models[(ZX/16)|ZX_PENTAGON],ZX_ALTROMS ? "!":"")) if(rmb_up) cmdkey = 'MODE'; else
-        {
-            ui_dialog_new("- Toggle Model -");
-
-            ui_dialog_option(1,"<" FOLDER_STR " ",va("-Change %s ROM-\n(Click, then cancel dialog to use default ROM)", models[(ZX/16)|ZX_PENTAGON] + (models[(ZX/16)|ZX_PENTAGON][0] == ' ')),'ROM',va("%d",(ZX/16)|ZX_PENTAGON));
-
-            zx_prev1 = zxmodes[ZX|ZX_PENTAGON];
-            ui_dialog_combo(1,"<  ZX Spectrum \00516K|  ZX Spectrum \00548K|  ZX Spectrum \005128K|  ZX Spectrum \005+2|  ZX Spectrum \005+2A|  ZX Spectrum \005+3|  ZX \005Pentagon",NULL,&zx_prev1,0,6);
-            ui_dialog_separator();
-            ui_dialog_separator();
-
-            ui_dialog_combo(1,"<CPU speed \00550%%|CPU speed \00560%%|CPU speed \005100%%|CPU speed \005120%%|CPU speed \005150%%|CPU speed \005200%%|CPU speed \005400%%",NULL,&z80_prev1,0,6);
-            ui_dialog_separator();
-            ui_dialog_separator();
-
-            ui_dialog_combo(1,"<Run-Ahead \5x1|Run-Ahead \5x2|Run-Ahead \5x3",NULL,&ZX_RUNAHEAD,0,2);
-            ui_dialog_separator();
-            ui_dialog_separator();
-
-            ui_dialog_ok();
-        }
-
-        static int load_combined; do_once load_combined = (ZX_FASTTAPE+ZX_TURBOROM);
-        ZX_FASTTAPE = load_combined >= 1;
-        ZX_TURBOROM = load_combined >= 2;
-
-        if( ui_click(rmb_held*20+"- Loading options -\0- Toggle FastMedia -\n0:off, 1:faster media loading", TAPE_STR "\f%d", ZX_FASTTAPE )) if(rmb_up) cmdkey = 'FAST'; else
-        {
-            ui_dialog_new("- Loading options -");
-
-            ui_dialog_combo(1,"<\5Real-time\7 loading: standard|\5Faster\7 loading: compatible|\5Turbo\7 loading: less reliable",NULL,&load_combined,0,2);
-            ui_dialog_separator();
-            ui_dialog_separator();
-
-            ui_dialog_checkbox2(&ZX_AUTOLOAD,"<Auto load medias\n","- Detect model, reset and load media automatically -",NULL);
-            //ui_dialog_checkbox2(&ZX_FASTTAPE,"<Max speed while loading\n","- Use 100% CPU while loading medias -",NULL);
-            ui_dialog_checkbox2(&ZX_FLASHLOAD,"<Load .tap files instantly\n","- FlashLoad .tap files, if possible -",NULL);
-            //ui_dialog_checkbox2(&ZX_TURBOROM,"<Use TurboROM on standard tape blocks\n","- Convert standard tape blocks to Turbo -",NULL);
-            ui_dialog_checkbox2(&ZX_TAPECOUNTER,"<Display tape counter\n","- Display 3-digit counter while loading -",NULL);
-            ui_dialog_separator();
-
-            if(ZX_MEDIA && ZX_MEDIA[0] == '#')
-            ui_dialog_option(1,"\6"FOLDER_STR,"-Insert media-",'LIST',ZX_MEDIA);
-            else
-            ui_dialog_option(1,"\6"FOLDER_STR,"-Insert media-",'GAME',0);
-
-            if( tape_inserted() ) {
-                ui_dialog_option(1|4, tape_playing() ? STOP_STR : PLAY_STR, tape_playing() ? "-Stop media-" : "-Play media-",tape_playing() ? 'STOP':'PLAY',0);
-            }
-            if( ZX_MEDIA && ZX_MEDIA[0] ) {
-                ui_mirror=1;
-                ui_dialog_option(1|4, REWIND_STR,"-Reload media-",'MODE',va("%d",ZX|ZX_PENTAGON));
-                ui_dialog_option(1|4,  EJECT_STR,"-Eject media-",'EJEC',0);
-            }
-
-            ui_dialog_option(1,"OK\n",NULL,0,0);
-        }
-        ui_x += 8;
-        if( ui_click(rmb_held*24+"- Extra options -\0- Translate game menu -\n0:off, 1:poke game menu into English", OPTIONS_STR "%d\n", ZX_AUTOLOCALE)) if(rmb_up) cmdkey = 'TENG'; else
-        {
-            ui_dialog_new("- Extra options and tools -");
-            ui_dialog_option(1,"<" TRANSLATE_STR " Translate game menu\n\n","-Poke game menu into English-",'TENG',"1");
-            ui_dialog_option(1|4,"\6" FOLDER_STR " \7Build standalone player from game\n\n","- Select any game -",'MAKE',NULL);
-            ui_dialog_checkbox2(&ZX_BROWSER,"< \b\bMount ZXDB catalog\n","-W\fhether to browse ZXDB catalog or only local files-",NULL);
-            ui_dialog_checkbox2(&ZX_PAUSE,"< \b\bPaused if no input focus\n","-Pause emulation while minimized-",NULL);
-            ui_dialog_checkbox2(&ZX_RESUME,"< \b\bResume saved session on launch\n","-W\fhether to resume savedstate or start fresh on launch-",NULL);
-            ui_dialog_separator();
-            ui_dialog_option(1,"OK\n",NULL,0,NULL);
-        }
-
-
-        static int zoom_prev; do_once zoom_prev = ZX_ZOOM;
-        if( zoom_prev != ZX_ZOOM && !lmb_now ) cmdkey = 'ZOOM', cmdarg = va("%d", zoom_prev = ZX_ZOOM), ZX_ZOOM = -1;
-
-        if( ui_click(rmb_held*19+"- Toggle TV mode -\0- Toggle TV mode -\n0:off, 1:crt, 2:rf, 3:rf+crt, 4:ext", "▒\f%d", ZX_SHADED ? 4 : (ZX_RF << 1 | ZX_CRT)) ) if(rmb_up) cmdkey = 'TV'; else
-        {
-            ui_dialog_new("- Toggle TV mode -");
-
-            ui_dialog_slider(1,"<Blur ",NULL,&ZX_BLUR,0,100);
-            ui_dialog_separator();
-            ui_dialog_separator();
-
-            ui_dialog_slider(1,"<Bloom ",NULL,&ZX_BLOOM,0,100);
-            ui_dialog_separator();
-            ui_dialog_separator();
-
-            ui_dialog_slider(1,"<Grain ",NULL,&ZX_GRAIN,0,100);
-            ui_dialog_separator();
-            ui_dialog_separator();
-
-            int w, h, max_zoom = 1; tigrGetDesktop(&w, &h);
-            for( int i = 1; i <= 5; ++i ) if( app_wouldfit(i) ) max_zoom = i;
-            ui_dialog_combo(1,"<Zoom \5x1|Zoom \5x2|Zoom \5x3|Zoom \5x4|Zoom \5x8",NULL,&ZX_ZOOM,1,max_zoom);
-            ui_dialog_separator();
-            ui_dialog_separator();
-
-            ui_dialog_combo(1,"<ULA \5Classic|ULA+ \5Enhanced|ULA+ \5Ultrawide",NULL,&ZX_ULAPLUS,0,2);
-            ui_dialog_separator();
-            ui_dialog_separator();
-
-            ui_dialog_checkbox2cmd(&ZX_FULLSCREEN,"<Fullscreen\n\n","- Enable Fullscreen mode -",'FULL',NULL);
-
-            ui_dialog_checkbox2(&ZX_CRT,"<Internal shader (CRT)\n","- Enable CRT mode -",(void*)app_apply_shader);
-            ui_dialog_checkbox2(&ZX_SHADED,"<External shader ","- Use external shader -",(void*)app_apply_shader);
-            ui_dialog_option(1|4,FOLDER_STR"\n\n","- Browse external .fx shader -",'SHAD',NULL);
-
-            ui_dialog_checkbox2(&ZX_RF,"<RF mode (extra CPU cost)\n\n","- Enable RF mode -",(void*)app_apply_shader);
-
-            ui_dialog_option(1|4," Palettes ","- Change palette -",'PAL0',NULL);
-            ui_dialog_option(1|4,"Preset ","-Reset to default configuration-",'SETG',NULL);
-            ui_dialog_option(1,"OK\n",NULL, 0,NULL);
-        }
-        ui_x += 8;
-        if( ui_click(rmb_held*19+"- Toggle AY core -\0- Toggle AY core -\n0:off, 1:fast, 2:accurate", /*𝄞♬*/"♪\f%d\n",ZX_AY) ) if(rmb_up) cmdkey = 'AY'; else
-        {
-            ui_dialog_new("- Toggle AY core -");
-
-            // @todo: Mute beep
-            // @todo: Mute floppy disk
-
-            ui_dialog_combo(1,"<\5Muted|Fast \5AY|Accurate \5YM","-Select AY configuration-",&ZX_AY,0,2);
-            ui_dialog_separator();
-            ui_dialog_separator();
-
-            //ui_dialog_checkbox2cmd(&ZX_STEREO,"<Stereo\n\n","- Toggle stereo sound -",0,NULL);
-            ui_dialog_combo(1,"<\5Mono|Stereo \5ABC\7 (Western)|Stereo \5ACB\7 (Eastern)","-Select AY Stereo configuration-",&ZX_STEREO,0,2);
-            ui_dialog_separator();
-            ui_dialog_separator();
-
-            ui_dialog_checkbox2(&ZX_TURBOSOUND,"<TurboSound (6-channels)\n\n","- Toggle use of additional AY chip -",NULL);
-            ui_dialog_checkbox2(&ZX_WAVES,"<Display waveforms\n\n","- Display audio waveforms -",NULL);
-
-            ui_dialog_separator();
-            ui_dialog_option(1,"OK\n",NULL, 0,NULL);
-        }
-
-        const char joyicon[256] = {
-            //[64]='X',   // Kempston C [port 95]
-            [32]='B',     // Kempston B [port 55]
-            [16]='F',     // (F)uller
-            [4]='1',      // Interface II/Sinclair (1)
-            [8]='2',      // Interface II/Sinclair (2)
-            [2]='K',      // (K)empston
-            [1]='C',      // (C)ursor
-            [0]='0',      // (0)Off
-            [16+2+1]='J', // (J)oysticks mask: cursor+kempston+fuller
-        };
-        if( ui_click(rmb_held*21+"- Toggle Joysticks -\0- Toggle Joysticks -\n0:off, 1:sinclair1, 2:sinclair2\nC:ursor, K:empston, J:fuller+cursor+kempston", "%c\f%c", JOYSTICK_CHR, ZX_JOYSTICKS[0] > 0xFF ? (ZX_JOYSTICKS[0]>>8) + 'a' : joyicon[ZX_JOYSTICKS[0]&0xFF] ? joyicon[ZX_JOYSTICKS[0]&0xFF] : '*')) if(rmb_up) cmdkey = 'JOY'; else
-        {
-            cmdkey = 'JOY0';
-        }
-        ui_x += 8;
-        if( ui_click(rmb_held*17+"- Toggle Mouse -\0- Toggle Mouse -\n0:off, 1:kempston", "\x9\f%d\n", ZX_MOUSE) ) if(rmb_up) cmdkey = 'MICE'; else
-        {
-            ui_dialog_new("- Toggle Mouse -");
-
-            ui_dialog_combo(1,"<" MOUSE_STR " Mouse \5Off|"  MOUSE_STR " Mouse \5Kempston|" MOUSE_STR " \5Lightgun+Gunstick",NULL,&ZX_MOUSE,0,2);
-            ui_dialog_separator();
-            ui_dialog_separator();
-
-            ui_dialog_combo(1,"<" FIRE_STR " Autofire \5Off|" FIRE_STR " Autofire \5slow|" FIRE_STR " Autofire \5fast|" FIRE_STR " Autofire \5faster","-Select mouse autofire rate-",&ZX_MOUSE_AUTOFIRE,0,3);
-            ui_dialog_separator();
-            ui_dialog_separator();
-
-            ui_dialog_separator();
-            ui_dialog_option(1,"OK\n",NULL, 0,NULL);
-        }
-
-        static int monitor_KL; do_once monitor_KL = ZX_KLMODE;
-        if( monitor_KL != ZX_KLMODE ) monitor_KL = ZX_KLMODE, ZX_KLMODE_PATCH_NEEDED = 1;
-
-        if( ui_click(rmb_held*31+"- Keyboard options -\0- Toggle 48-BASIC input mode -\nK:token based, L:letter based", "~%c~\f%d", ZX_KLMODE ? 'L' : 'K', ZX_KLMODE) ) if(rmb_up) cmdkey = 'KL'; else
-        {
-            ui_dialog_new("- Keyboard options and bindings -");
-
-            ui_dialog_option(0,"<ESC" PLAY_STR "\f","Game browser", 0,NULL );
-            for( int i = 1; i <= 12; ++i ) {
-                int cmd = vk_find(ZX_FN[i]);
-                const char *icon = cmd >= 0 ? commands[cmd - 1] : "";
-                const char *text = cmd >= 0 ? commands[cmd] + 5 : "-Click to assign action to this FN key-";
-                if( text && strchr(text, '\n') ) text = va("%.*s", (int)(strchr(text, '\n') - text), text);
-                ui_dialog_option(1,va("\b\bF%d%s",i,icon),text, 'F00'+i,NULL );
-            }
-
-            ui_dialog_separator();
-            ui_dialog_separator();
-
-            //ui_dialog_option(1,( ZX_KLMODE)+"\5Tokens\n","Use traditional input mode",'KL',"0");
-            //ui_dialog_option(1,(!ZX_KLMODE)+"\5Letters\n","Use modern input mode",'KL',"1");
-            ui_dialog_checkbox2(&ZX_KLMODE,"<Type letters in 48-BASIC mode\n","W\fhether to type tokens or letters in 48-BASIC",NULL); // 'KL'
-
-            //ui_dialog_option(1,(!!issue2)+"\5Classic keyboard (issue 2)\n",NULL,'KEYB',"3");
-            //ui_dialog_option(1,( !issue2)+"\5Earlier keyboard (issue 3)\n",NULL,'KEYB',"2");
-            ui_dialog_checkbox2(&issue2,"<Earlier keyboard type (issue 2)\n","Im\fproves com\fpatibility with a few older games",NULL); // 'KEYB'
-
-            ui_dialog_separator();
-            ui_dialog_option(1,1/*(!ZX_AUTOLOCALE)*/+"\5Paste ","Paste clipboard contents",'CLIP',"1");
-            ui_dialog_ok();
-        }
-        ui_x += 8;
-        if( ui_click("- Toggle Lenslok -\nFocus on the center of the encoded image", "𜲌\f%d\n", ZX_LENSLOK)) cmdkey = 'LENS';
-
-        if( ui_click("- Toggle multiplayer chat/lobby -", "%s\f%d", LOBBY_STR2(ZX_LOBBY && ZXFlashFlag), ZX_LOBBY) ) if(rmb_up) cmdkey = 'CHAT'; else
-        {
-            cmdkey = 'CHAT';
-        }
-        ui_x += 8;
-        if( ui_click(rmb_held*20+"- Toggle console -", ZX_CONSOLE && ZXFlashFlag ? "\b>\f▂\n" : "\b>\f▁\n")) // if(rmb_up) cmdkey = 'TURB'; else
-        {
-            ZX_CONSOLE ^= 1;
-            loggers(ZX_CONSOLE);
-#if DEV
-            //if(ZX_CONSOLE) cmdkey = 'DEVT';
-#endif
-        }
-
-#if 0
-        if( ui_click(rmb_held*14+"- Quicksave -\0- Quick savegame -\n0..9: Slot", SAVE_STR "\f%d", !!quicksaves[0].MEMr[0]) ) if(rmb_up) cmdkey = 'SAVE'; else
-        {
-            cmdkey = 'SAVE';
-        }
-        ui_x += 8;
-        if( ui_click(rmb_held*14+"- Quickplay -\0- Quick loadgame -\n0..9: Slot", LOAD_STR "\f%d\n", !!quicksaves[0].MEMr[0]) ) if(rmb_up) cmdkey = 'LOAD'; else
-        {
-            if( quicksaves[0].MEMr[0] )
-                cmdkey = 'LOAD';
-            else
-                browser = 1;
-        }
-#endif
-
-        ui_x -= 16;
-        if(ui_x < _320-10)
-        {
-            enum { downfactor = 4 };
-            static Tigr *save[10]; do_once for(int i = 0; i < countof(save); ++i) save[i] = tigrBitmap(256/downfactor, 192/downfactor);
-
-            int w = save[0]->w, h = save[0]->h, hovered = -1;
-
-            #define DRAW_QUICKSAVE(no,fname,x_,y_) do { \
-                if( m.x >= (x_) && m.x < (x_)+w && m.y >= (y_) && m.y < (y_)+h ) hovered = no; \
-                tigrRect(save[no], 0,0, w,h, ui_ff); \
-                tigrPlot(save[no], 0,0, tigrRGB(128,128,128)); \
-                tigrPlot(save[no], w-1,0, tigrRGB(128,128,128)); \
-                tigrPlot(save[no], w-1,h-1, tigrRGB(128,128,128)); \
-                tigrPlot(save[no], 0,h-1, tigrRGB(128,128,128)); \
-                tigrBlit(ui, save[no], (x_), (y_), 0, 0, save[no]->w, save[no]->h); \
-                tigrPrint(ui, tfont, (x_) + save[no]->w / 2 - 6/2, (y_) + save[no]->h / 2 - 8/2, ui_ff, fname); \
-            } while(0)
-
-            static float spacing = 0.80; // amount of visible surface per card (%)
-            static int num_saves = 0;
-            for( int i = countof(save); --i >= 0; ) {
-                int seq = countof(save) - 1 - i;
-                if( quicksaves[i].cpu.pc || i == 0 )
-                    DRAW_QUICKSAVE(i, i == 0 ? "+" : va("%d",num_saves+1-i), ui_x, ui_y + i * h * spacing);
-            }
-
-            if( hovered >= 0 ) {
-                float wheel = ifdef(osx, +, -) tigrMouseWheel(app);
-                float speed = 0.95;
-                if( wheel >  0.01 ) spacing = spacing * speed + 1.0 * (1-speed);
-                if( wheel < -0.01 ) spacing = spacing * speed + 0.1 * (1-speed);
-            }
-
-            if( hovered == 0 ) ui_notify("- Quicksave -\n(Mouse w\fheel collapses deck)"), mouse_cursor(2);
-            else if( hovered > 0 ) ui_notify(va("- Quickload %d -\n(Mouse w\fheel collapses deck)", num_saves+1-hovered)), mouse_cursor(2);
-
-            if( hovered == 0 ) thumbnail_inplace(VRAM, 6912, downfactor, ZXFlashFlag, &save[0]->pix[0].rgba, ZXPalette);
-            else tigrClear(save[0], tigrRGB(0,0,0));
-
-            static int prev = 0; int clicked = prev < m.lb; prev = m.lb;
-            if( clicked ) {
-                if( hovered > 0 ) quickload(hovered);
-                if( hovered == 0 ) {
-                    num_saves++;
-                    quicksave(0); play('cam', 1);
-                    for( int i = countof(save); --i >= 1; ) {
-                        memcpy(save[i]->pix, save[i-1]->pix, save[i]->w*save[i]->h*4);
-                        quicksaves[i] = quicksaves[i-1];
-                    }
-                }
-            }
-
-        }
-        ui_x += 16;
-
-
-        //if( ui_click("- Toggle TapePolarity -", "%c\f%d\n", mic_low ? '+':'-', !mic_low) ) cmdkey = 'POLR';
-
-        ui_at(ui,chr_x - 8,bottom+1);
-        if( ui_click(NULL, "i") ) cmdkey = 'HELP';
-
-        // debug
-        ui_at(ui,right,bottom);
-        if( ui_click("- Debug -", "") ) cmdkey = 'DEV'; // send disassemble command
-    }
-
-    if( record_enabled() && ZXFlashFlag ) {
-        ui_print(ui, _320-8*1-3-8*ZX_FULLSCREEN, 0*11+4-2+2+1-2-1, ui_colors, "\2" REC_STR "\7" );
-    }
-
-#if 1
-    if( browser ) {
-        ui_at(ui, 1*11-4+2-8+2, 0*11+4-2);
-        if( ui_click(browser ? "Resume" : "Pause", browser ? PLAY_STR : PAUSE_STR) ) cmdkey = 'GAME'; // browser ^= 1, ui_dialog_new(NULL);
-    }
-#endif
-
-    // tape counter & controls
-    if(ZX_TAPECOUNTER)
-    if(!browser && !do_overlay && tape_inserted() && tape_tellf() <= 1. && mic_on ) {
-        // tape controls
-        int tapex = _320/2-(8+1)*1.5;
-        int tapey = _240*13/14;
-        if( (ui_at(ui,tapex-8*2,tapey), ui_click(NULL, tape_playing() ? STOP_STR : PLAY_STR)) )
-            cmdkey = tape_playing() ? 'STOP' : 'PLAY';
-            //if( ui_click(NULL, "\xf\b\b\b\xf") ) cmdkey = 'PREV';
-            //if( ui_click(NULL, "%c\b\b\b%c", PLAY_CHR, PLAY_CHR) ) cmdkey = 'NEXT';
-            //if( ui_click(NULL, "%d", autoplay)) ZX_AUTOPLAY ^= 1;
-            //if( ui_click(NULL, "%d", autostop)) ZX_AUTOSTOP ^= 1;
-        // tape counter
-        {
-            // animates count to zero once clicked
-            static int tape_anim = 0, tape_target;
-            if( tape_anim > 0 )
-                tape_counter = --tape_anim > 0 ? tape_target * 0.5 + tape_counter * 0.5 : tape_target;
-
-            // scale down so it advances a digit per second at 50hz approx. handle negatives too
-            const double _1e3 = 2.8875*1e3;
-            double counter = (voc_pos - tape_counter) / _1e3;
-            if( counter < 0 ) counter += 1000;
-            counter = fmodf(counter, 1000);
-
-            // print each digit separately in two rows, with vertical scroll
-            int click = 0;
-            ui_at(ui,tapex,tapey);
-            for( int place = 100; place > 0; place /= 10 ) {
-                int digit = ((int)counter / place) % 10;
-                float frac = ((int)(counter * 10)) % 10;
-                if( place >=  10 ) if( (((int)counter / (place/ 10)) % 10) != 9 ) frac = 0;
-                if( place >= 100 ) if( (((int)counter / (place/100)) % 10) != 9 ) frac = 0;
-                int offset = (8-1) * (frac/9.);
-#if 0
-                ui_y += offset;
-                if( ui_y -= 8, ui_monospaced = 1, ui_allow_links = 0, ui_button(NULL, va("%d\f", (1+digit) % 10)) ) click |= ui_click;
-                if( ui_x -= 8, ui_y += 8, ui_monospaced = 1, ui_allow_links = 0, ui_button(NULL, va("%d\f", digit)) ) click |= ui_click;
-                ui_y -= offset;
-#else
-                ui_y -= offset;
-                if( ui_y += 8, ui_monospaced = 1, ui_allow_links = 0, ui_button(NULL, va("%d\f", (1+digit) % 10)) ) ; // click |= ui_click;
-                if( ui_x -= 8, ui_y -= 8, ui_monospaced = 1, ui_allow_links = 0, ui_button(NULL, va("%d\f", digit)) ) click |= ui_click;
-                ui_y += offset;
-#endif
-            }
-            // clear upper and bottom rows
-            int width = ui_x - tapex;
-            TPixel *p = &ui->pix[ui_x-width+tapey*_320];
-            TPixel *q = p + 8 * _320;
-            for( int y = 0; y < 8; ++y)
-                memset32(p + (y-8)*_320, 0, width),
-                memset32(p + (y+8)*_320, 0, width);
-            // draw shadow
-            for( int x = 0; x < width; ++x )
-                if( p[x+7*_320].rgba == ui_ff.rgba ) p[x+1+8*_320].rgba = ui_00.rgba;
-            // draw hover link
-            if( mouse().x >= tapex && mouse().x < ui_x )
-            if( mouse().y >= tapey && mouse().y < (tapey+8) ) {
-                mouse_cursor(2),
-                memset32(q, ui_ff.rgba, width),
-                memset32(q+1+1*_320, ui_00.rgba, width);
-                // trigger reset animation. adjust target so it displays one third of 999 digits purposedly
-                if( mouse().lb )
-                    tape_anim = 50, tape_target = voc_pos + 0.666 * _1e3;
-            }
-        }
-    }
-
-    // bottom slider: tape browser. @todo: rewrite this into a RZX player/recorder too
-    #define MOUSE_HOVERED_X() (m.x >= TOFF && m.x < (TOFF+_320))
-    #define MOUSE_HOVERED_Y() (m.y >= (_240-6-2*(m.x<_320*5/6)) && m.y < (_240+11) ) // m.y > 0 && m.y < 11 
-    #define MOUSE_ACTION(pct) tape_seekf(pct)
-    #define BAR_Y()           (_240-REMAP(smoothY,0,1,-7,7)) // REMAP(smoothY,0,1,-10,UI_LINE1)
-    #define BAR_PROGRESS()    tape_tellf()
-    #define BAR_VISIBLE()     ( !tape_inserted() ? 0 : (MOUSE_HOVERED_Y() || BAR_PROGRESS() <= 1. && mic_on/*tape_playing()*/) ) // (m.y > -10 && m.y < _240/10) )
-    #define BAR_FILLING(T,...) for(int pct = (int)((x)*1000.0/(T320+!T320)), *e = &pct; e; e = 0) for( unsigned color = ZXPalettes[0][tape_preview[pct]]; color; color = 0 ) if( (x&1) && tape_preview[pct] ) { T; } else { __VA_ARGS__; }
-
-    // bottom slider: tape browser
-    const int TOFF = 0/*_32/10*/, T320 = _320 - TOFF * 2;
-    int visible = !browser && !do_overlay && BAR_VISIBLE();
-    static float smoothY; do_once smoothY = visible;
-    smoothY = smoothY * 0.75 + visible * 0.25;
-    if( smoothY > 0.01 )
-    {
-        int y = BAR_Y();
-
-        TPixel white = {255,255,255,255}, black = {0,0,0,255}, *bar = &ui->pix[TOFF + y * _320];
-
-        if( ZX_CRT && (y > _240/2) ) // scanline correction to circumvent CRT edge distortion
-            bar -= _320 * 2;
-
-        unsigned mark = BAR_PROGRESS() * T320;
-        if( y < (_240/2) ) {
-            // bars & progress (top)
-            if(y>= 0) for( int x = 0; x < T320; ++x ) bar[x] = white;
-            if(y>=-2) for( int x = 0; x < T320; ++x ) bar[x+2*_320] = white;
-            if(y>= 1) for( int x = 0; x<=mark; ++x )  bar[x+_320] = white;
-            if(y>=-2) for( int x = 1; x<=mark; ++x )  bar[-1+2*_320] = black;
-            if(y>=-1) for( int x = 0; x < T320; ++x ) BAR_FILLING(bar[x+1*_320] = ((TPixel){.rgba = color}) /*white*/);
-            // triangle marker (top)
-            if(y>=-4) bar[mark+4*_320] = white;
-            if(y>=-5) for(int i = -1; i <= +1; ++i) if((mark+i)>=0 && (mark+i)<_320) bar[mark+i+5*_320] = white;
-            if(y>=-6) for(int i = -2; i <= +2; ++i) if((mark+i)>=0 && (mark+i)<_320) bar[mark+i+6*_320] = white;
-        } else {
-            // triangle marker (bottom)
-++y; bar += _320;
-            if(y<=_239-0) for(int i = -2; i <= +2; ++i) if((mark+i)>=0 && (mark+i)<_320) bar[mark+i+0*_320] = white;
-            if(y<=_239-1) for(int i = -1; i <= +1; ++i) if((mark+i)>=0 && (mark+i)<_320) bar[mark+i+1*_320] = white;
-            if(y<=_239-2) bar[mark+2*_320] = white;
---y; bar -= _320;
-            // bars & progress (bottom)
-            TPixel zero = {0};
-            int hovered = mouse().y > _240-5;
-            for( int x = 0; x < T320; ++x ) {
-                int pct = (int)((x)*1000.0/(T320+!T320));
-                unsigned tape_color = tape_preview[pct];
-
-#if 1
-                if( y <= _239-6 ) bar[x+6*_320] = x < (mark+!tape_color) && !hovered ? white : !tape_color ? zero : (tape_color & 1 ? x & 1 : x & 5) ? white : zero;
-#elif 0
-                if( y <= _239-4 ) bar[x+4*_320] = white;
-                if( y <= _239-6 ) bar[x+6*_320] = x == mark ? white : !tape_color ? zero : (tape_color & 1 ? x & 1 : x & 5) ? white : zero;
-#elif 0
-                if( y <= _239-2 ) bar[x+2*_320] = white;
-                if( y <= _239-3 ) bar[x+3*_320] = x == mark ? white : zero;
-                if( y <= _239-4 ) bar[x+4*_320] = x == mark ? white : !tape_color ? zero : (tape_color & 1 ? x & 1 : x & 5) ? white : zero;
-                if( y <= _239-5 ) bar[x+5*_320] = x == mark ? white : zero;
-                if( y <= _239-6 ) bar[x+6*_320] = white;
-#elif 0
-                if( y <= _239-4 ) bar[x+4*_320] = white;
-                if( y <= _239-5 ) bar[x+5*_320] = x <= mark+1 ? white : zero;
-                if( y <= _239-6 ) bar[x+6*_320] = x <= mark+1 ? white : !tape_color ? zero : (x & (tape_color & 1 ? 1 : 5)) ? white : zero;
-#else
-                if( y <= _239-4 ) bar[x+4*_320] = white;
-                if( y <= _239-5 ) bar[x+5*_320] = x <= mark+1 ? white : !tape_color ? zero : (x & (tape_color & 1 ? 1 : 3)) ? zero : white;
-                if( y <= _239-6 ) bar[x+6*_320] = white;
-#endif
-            }
-        }
-
-        // is mouse hovering
-        if( MOUSE_HOVERED_Y() && MOUSE_HOVERED_X() ) {
-            mouse_cursor(2);
-            if( m.buttons ) {
-                // MOUSE_ACTION((CLAMP(m.x,TOFF,TOFF+T320)-TOFF) / ((float)T320));
-                MOUSE_ACTION((m.x-TOFF) / ((float)T320));
-                // cmdkey = 'STOP';
-            }
-            static int prev = 0;
-            if( prev && !m.buttons ) {
-                cmdkey = 'PLAY';
-            }
-            prev = m.buttons;
-        }
-
-
-
-    }
-
-    // bottom slider. @todo: rewrite this into a RZX player/recorder
-    if( 0 )
-    if( ZX_DEBUG )
-    if( !browser && !do_overlay ) {
-        static float my_var = 0; // [-2,2]
-
-        TPixel white = {255,255,255,255}, black = {0,0,0,255}, *bar = &ui->pix[0 + (_240-7) * _320];
-        unsigned mark = REMAP(my_var, -2,2, 0,1) * _320;
-        // triangle marker (bottom)
-        for(int i = -2; i <= +2; ++i) if((mark+i)>=0 && (mark+i)<_320) bar[mark+i+0*_320] = white;
-        for(int i = -1; i <= +1; ++i) if((mark+i)>=0 && (mark+i)<_320) bar[mark+i+1*_320] = white;
-        bar[mark+2*_320] = white;
-        bar += _320 * 4;
-        // bars & progress
-        for( int x = 0; x < _320; ++x ) bar[x] = bar[x+2*_320] = white;
-        for( int x = 0; x<=mark; ++x ) bar[x+_320] = white; bar[_320-1+_320] = white;
-        // mouse seeking
-        if( m.y >= (_240-11) && m.y < _240 ) {
-            mouse_cursor(2);
-            if( m.buttons/*&4*/ ) {
-                m.x = m.x < 0 ? 0 : m.x > _320 ? _320 : m.x;
-                float target = REMAP(m.x, 0,_320, 0.98,1.2);
-                my_var = my_var * 0.50f + target * 0.50f ; // animate seeking
-                // print my_var value
-                char text[32]; sprintf(text, "%.4f", my_var);
-                ui_print(ui, (mark+5)/11.f,(_240-12.0)/11, ui_colors, text);
-            }
-        }
-    }
+#include "app/menu_tape.h"
+#include "app/menu_saves.h"
+#include "app/lobby_ui.h"
+#include "app/menu_pages.h"
+
+void app_on_hearts(unsigned id, int hearts) { // tell community. only while connected to lobby
+    if( lobby.state != LOBBY_ON ) return;
+    zxdb z = zxdb_search(va("#%u", id), 0);
+    lobby_love(id, hearts, z.tok && z.ids[2] ? z.ids[2] : "");
+    if( z.tok ) zxdb_free(z);
 }
-
-
-char* game_browser(int version) { // returns true if loaded
-    // scan files
-    if( !numgames && (!zxdb_loaded() || ZX_BROWSER == 0) ) {
-        do_once {
-            uint64_t then = time_ns();
-            const char *folder = ZX_FOLDER;
-            #if TESTS
-            folder = "./src/tests/";
-            #endif
-            rescan(folder);
-            printf("%5.2fs rescan\n", (time_ns() - then)/1e9);
-        }
-    }
-
-    if( !numgames && !zxdb_loaded() ) return 0;
-
-    if( !browser ) return 0;
-
-    // game browser
-    if( browser ) {
-        // disable overlay
-        if( do_overlay ) tigrClear(overlay, tigrRGBA(0,0,0,0));
-        do_overlay = 0;
-
-        // restore mouse interaction in case it is being clipped (see: kempston mouse)
-        mouse_clip(0);
-        mouse_cursor(1);
-    }
-
-    char *entry = version == 0 ? game_browser_v1() : game_browser_v2();
-    if( entry || cmdkey == 'ZXDB' ) {
-        //mouse_cursor(1); // @fixme: restore mouse cursor after clicking an item list
-        ui_dialog_new(NULL); // cancel any internal dialog that remains active
-    }
-    if( entry ) {
-        return strendi(entry, "/") ? rescan(entry), NULL : entry;
-    }
-
-    return NULL;
+int app_find_media(const char *id, uint64_t hash) { // guest needs same tape/disk than host: get it from same place
+    char media[80]; snprintf(media, sizeof(media), "%s", id); if( strchr(media, '@') ) *strchr(media, '@') = 0;
+    if( strspn(media, "#0123456789") != strlen(media) ) return 0;
+    if( !load(media, 0) ) return 0;
+    if( ZX_MEDIA ) free(ZX_MEDIA); ZX_MEDIA = strdup(media);
+    if( ZXDB.ids[0] ) titlebar(ZXDB.ids[2]);
+    return netgame_media_hash() == hash;
 }
 
 void logo(void) {
@@ -2005,9 +1154,13 @@ int WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int 
 int main() {
 #endif
 
-#ifdef _WIN32 // 3rd_tfd.h requires this
+#ifdef _WIN32 // file dialogs require this
     HRESULT lHResult = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 #endif
+
+    host_init();
+    cache_on_hearts = app_on_hearts;
+    netgame_find_media = app_find_media;
 
     // install icon hooks for any upcoming window or modal creation
     window_override_icons();
@@ -2093,6 +1246,7 @@ int main() {
     // import config
     if(!ZX_PLAYER)
     load_config();
+    menu_fn_init();
     ifdef(win32, if(GetConsoleWindow()) ZX_CONSOLE=1);
 
     // fixed settings on zxplayer builds
@@ -2160,6 +1314,7 @@ int main() {
     if(!ZX_PLAYER)
     {
         titlebar(ZX_RESUME ? ZX_TITLE : NULL);
+        if( !ZX_RESUME && ZX_MEDIA ) free(ZX_MEDIA), ZX_MEDIA = 0; // it belongs to last session
 
         if(ZX_RESUME)
         {
@@ -2173,8 +1328,9 @@ int main() {
             }
 
             // import state; do not clear medias we just loaded 3 lines ago
-            for( FILE *state = fopen("Spectral.sav","rb"); state; fclose(state), state = 0) {
-                import_state(state, 0|KEEP_MEDIA);
+            FILE *sav = fopen(".Spectral/Spectral.sav","rb"); if( !sav ) sav = fopen("Spectral.sav","rb"); // older versions left it there
+            for( FILE *state = sav; state; fclose(state), state = 0) {
+                if( import_state(state, 0|KEEP_MEDIA) ) import_disciple(state);
             }
 
             tape_seeki(seekpos);
@@ -2189,18 +1345,14 @@ int main() {
     // main loop
     do {
 
-    #if 0 && NEWCORE
-    do {
-    #endif
-
         // flush
-        if( tigrClosed(app) )
+        if( window_closed() )
             break;
-        tigrUpdate(app);
+        window_update();
 
         // force pause when blurred
         static int paused = 0;
-        int running = tape_playing() || tigrFocused(app);
+        int running = tape_playing() || window_focused() || lobby.gstate != GAME_NONE;
         static int paused_player = 0; if( ZX_PLAYER ) paused_player ^= key_down(TK_ESCAPE);
         if( ZX_PLAYER ) running = !paused_player;
         paused = (paused + 1) * !running;
@@ -2220,33 +1372,20 @@ int main() {
             continue;
         }
 
-#if 1
-        // 4 parameters in our shader. we use parameters[0] to track time
-        tigrSetPostFX(app, (ticks / (69888 * 50.)), -mouse_offsets()[0],-mouse_offsets()[1], 0);
-
-        float blur = ZX_BLUR/100.;
+        // parameters for shaders. we use parameters[0] to track time
         float bloom = ZX_BLOOM/100.; bloom = bloom * bloom + 1;
-        tigrSetPostFX2(app, bloom,blur,0,0 );
-
-        // update background color so it matches. this is especially visible during fullscreen
-        glColor[0] = glColor[1] = glColor[2] = 0, glColor[3] = 1;
-#if 0
-        if( !ZX_CRT )
-        glColor[0] = ((ZXPalette[ZXBorderColor] >> 0) & 255) / 255.0,
-        glColor[1] = ((ZXPalette[ZXBorderColor] >> 8) & 255) / 255.0,
-        glColor[2] = ((ZXPalette[ZXBorderColor] >>16) & 255) / 255.0;
-#endif
-
-#endif
+        os.params.parameters[0] = ticks / (69888 * 50.);
+        os.params.parameters[1] = -mouse_offsets()[0];
+        os.params.parameters[2] = -mouse_offsets()[1];
+        os.params.parameters2[0] = bloom;
+        os.params.parameters2[1] = ZX_BLUR/100.;
 
         key_read();
         ui_frame_begin();
+        lobby_playing(ZXDB.ids[0] ? ZXDB.ids[0] : "", ZXDB.ids[0] ? ZXDB.ids[2] : ""); // local files are not told to anybody
+        lobby_update();
         input();
-        if(do_overlay /*|| cmdkey == 'PAD1'*/) ZXKeyboardClear(); // do not submit keys to ZX while overlay is drawn on top
 
-        // monitor change of current player
-        static int prev_playernum = 0;
-        if( ZX_PLAYERNUM != prev_playernum ) prev_playernum = ZX_PLAYERNUM, cmdkey = 'RJOY';
         // monitor connected gamepads
         static int prev_gamepads = 0;
         int num_gamepads = 0;
@@ -2255,24 +1394,18 @@ int main() {
         num_gamepads += !!gamepad(3);
         num_gamepads += !!gamepad(4);
         do_once prev_gamepads = num_gamepads;
-        if( num_gamepads  > prev_gamepads ) cmdkey = 'RJOY';
+        if( num_gamepads  > prev_gamepads && !ZX_PLAYER ) menu_tell(va("Gamepad %d is here. Set it up in ESC, Controls.", num_gamepads));
         if( num_gamepads != prev_gamepads ) prev_gamepads = (ZX_PLAYERNUM = num_gamepads);
 
-        // handle ESC/RMB (cancel buttons)
-        int padesc = 0;
-        if( cmdkey != 'JOY0' && cmdkey != 'JOY1' ) {
-            padesc = key_trigger(PADVK_ST); //< @todo: do only if buttons are not redefined
+        // ESC, or START button: open the menu, or go back. see also: menu_input()
+        int padesc = key_trigger(PADVK_ST) && !menu.pad_wait && (browser || ZX_GAMEPAD[1][15] == TK_ESCAPE || !ZX_GAMEPAD[1][15]);
+        int escape = (key_trigger(TK_ESCAPE) || padesc) && !ZX_PLAYER;
+        static int rmb = 0; int cancel = rmb && !mouse().rb; rmb = mouse().rb;
+        if( num_options ) { // messages
+            if( escape || cancel || key_trigger(TK_RETURN) || key_trigger(PADVK_A) || key_trigger(PADVK_B) ) ui_dialog_new(NULL), window_keys_clear();
         }
-        int escape = key_trigger(TK_ESCAPE) || padesc;
-        int cancel = escape || mouse().rb;
-        if( cancel ) {
-            // cancel dialog
-            if( num_options && mouse().cursor != 2 ) ui_dialog_new(NULL);
-            // cancel overlay
-            else if( do_overlay ) do_overlay = 0, tigrClear(overlay, tigrRGBA(0,0,0,0));
-            // else toggle browser (ESC key only)
-            else if( !mouse().rb ) cmdkey = 'GAME';
-        }
+        else if( menu_pad_listening ) { if( escape ) menu.press = 1, menu_back(); }
+        else if( escape ) { if( browser ) menu_back(); else if( menu_fetch_cancel() ) menu_tell("Cancelled."); else menu_open(PG_ROOT); }
 
         // detect disk activity: fdc.timeout can be 0 or 512 while idling. wd.Wait is 255 for every cmd, then gets decremented every tick.
         // not using fdc.motor because some games leave that set while playing (cybernoid2,smaily,rickdangerous2)
@@ -2290,6 +1423,8 @@ int main() {
             : 0;
 
         if( browser ) media_accelerated = 0;
+        int together = lobby_playing_together(); // both machines have to run at same speed
+        if( together ) media_accelerated = 0;
 
         // z80, ula, audio, etc
         // static int frame = 0; ++frame;
@@ -2324,9 +1459,11 @@ int main() {
         }
 #endif
 
+        if( !together ) {
         if( ZX_TURBOROM )
         rom_patch_turbo();
         rom_patch_klmode(PC(cpu));
+        }
         //printf("%X\n",PC(cpu));
 
         static byte counter = 0; // flip flash every 16 frames @ 50hz
@@ -2345,7 +1482,27 @@ memcpy(r0, canvas->pix, _256*_192*4);
 #endif
 
 
-if( do_runahead == 0 ) {
+        // emulate
+        zx_fb = (rgba*)canvas->pix;
+        host_input(browser);
+        int burst = 0; // frames that nobody sees
+
+if( together ) {
+        do_audio = 1;
+        lobby_frame(browser || num_options);
+} else if( do_runahead == 0 ) {
+        // full throttle: run as many frames as possible, and draw just the last one. screens are not that fast.
+        // tapes are checked in every frame: motor may stop, or user may have to press a key
+        int tape_only = !ZX_FASTCPU && !key_held(TK_RSHIFT);
+        if( media_accelerated && do_sim && !ZX_PLAYER )
+        for( uint64_t until = time_ns() + 12000000; time_ns() < until && nextkey <= 0; ++burst ) {
+            if( tape_only && !(tape_inserted() && tape_playing() && tape_hz > 40 && tape_peek() != 'o') ) break;
+            do_audio = 0;
+            frame(-1, 1);
+            if( ZX_TURBOROM ) rom_patch_turbo();
+            rom_patch_klmode(PC(cpu));
+        }
+
         do_audio = 1;
         frame(do_drawmode, do_sim); //media_accelerated ? (frame%50?0:1) : 1 );
 } else {
@@ -2373,6 +1530,12 @@ if( do_runahead == 0 ) {
 
         quickload(10);
 }
+
+        // tv look
+        if( do_drawmode > 0 ) {
+            video_grain(canvas, ZX_GRAIN);
+            video_rf(canvas, ZX_RF, _32,_24, _32+256,_24+192, ZX_FASTCPU ? 2 : 32);
+        }
 
 
 #if 0 // DEV_HIGHLIGHT_VRAM_CHANGES
@@ -2476,7 +1639,11 @@ if( do_runahead == 0 ) {
 
         // @todo: optimize me
         tigrClear(app, tigrRGB(0,0,0));
-        tigrClear(ui, !browser && !do_overlay ? tigrRGBA(0,0,0,0) : tigrRGBA(0,0,0,128));
+        int look = menu.looking; // these ones need a good look at the picture
+        int dimmed = browser && ((menu.next && look == menu_page()) || (look != PG_PICTURE && look != PG_COLOURS && look != PG_EDITOR && !(lobby_playing_together() && look == PG_ROOT)));
+        static float dim = 0; dim = !browser ? 0 : dim * 0.7f + 144 * !!dimmed * 0.3f;
+        tigrClear(ui, tigrRGBA(0,0,0,(int)(dim + 0.5f)));
+        if( browser ) host_mouse_captured = 0; // mouse belongs to the menu
 
         // blit zx layer (canvas) to main app
         {
@@ -2508,79 +1675,46 @@ if( do_runahead == 0 ) {
             }
         }
 
-        char* game = game_browser(ZX_BROWSER);
+        // file that was chosen in the menu
+        const char* game = menu_open_file; menu_open_file = NULL;
         if( game ) {
-            browser = 0;
-
             bool insert_next_disk_or_tape = false;
-            if( ZX_TITLE ) { // @fixme: ZXDB might use ZX_MEDIA and search for sequential #X diffs instead
-                if( 0 != strcmp(game, ZX_TITLE) ) {
-                    insert_next_disk_or_tape = are_sequential_urls(game, ZX_TITLE);
+            if( ZX_TITLE && strcmp(game, ZX_TITLE) ) insert_next_disk_or_tape = are_sequential_urls(game, ZX_TITLE);
+
+            load_should_clear = insert_next_disk_or_tape || strendi(game, ".pok") ? 0 : 1;
+            if( load(game, menu_open_model) ) { // model: 0 to auto-detect
+                if( !strendi(game, ".pok") ) {
+                    titlebar(game);
+                    free(ZX_MEDIA), ZX_MEDIA = strdup(game);
+                    menu_loaded(games_file_title(game));
                 }
             }
-
-            int model = 0; // game[0] == '#' ? 0 : 48; // auto-detect if zxdb. local files probably a 48k game
-            if( key_pressed( TK_SHIFT) ) // alt model
-                model = ZX < 128 ? 128 : 48;
-
-            load_should_clear = insert_next_disk_or_tape || strstri(game, ".pok") ? 0 : 1;
-            if( load(game,model) ) {
-                titlebar(game);
-
-                if( ZX_MEDIA != game )
-                (free(ZX_MEDIA), ZX_MEDIA = strdup(game));
-
-                // clear window keys so the current key presses are not being sent to the 
-                // next emulation frame. @fixme: use ZXKeyboardClear(); instead
-                memset(tigrInternal(app)->keys, 0, sizeof(tigrInternal(app)->keys));
-                memset(tigrInternal(app)->prev, 0, sizeof(tigrInternal(app)->prev));
-            }
+            else menu_tell("Cannot read that file.");
         }
 
         // measure time & frame lock (50.01 fps)
-        int max_speed = browser ? 0 : media_accelerated || !ZX_FPSMUL || ZX_FASTCPU || key_held(TK_RSHIFT); // max speed if media_accelerated or no fps lock
+        int max_speed = browser || together ? 0 : media_accelerated || !ZX_FPSMUL || ZX_FASTCPU || key_held(TK_RSHIFT); // max speed if media_accelerated or no fps lock
         if( max_speed ) {
-            dt = tigrTime();
+            dt = window_delta();
             // constant time flashing when loading accelerated tapes (every 16 frames @ 50hz)
             static float accum = 0; accum += dt;
             if( accum >= 0.32f ) accum = 0, ZXFlashFlag ^= 1;
         } else {
-#if 0 // no lock
-            dt = tigrTime();
-#elif 0 // naive
-            sys_sleep(1000/50.f); // 50 -> 39 fps
-            dt = tigrTime();
-#elif 0 // less naive
-            dt = tigrTime();
-            if( dt < (1000/50.f) ) sys_sleep( (1000/50) - dt );
-#elif 0 // try precise sleep (requires SDL_DelayPrecise backend)
-            static uint64_t prev_dt = 0; do_once prev_dt = time_ns();
-            uint64_t now_dt = time_ns();
-            int64_t diff = now_dt - prev_dt;
-            prev_dt = now_dt;
-
-            float target = (ZX_FPSMUL/100.0) * (ZX < 128 ? 50.08:50.01);
-            double target_ms = 1000 / (target+!target);
-            double target_ns = target_ms * 1000000;
-            if( diff < target_ns ) SDL_DelayPrecise( target_ns - diff ); // tigrDelayPrecise()
-
-            dt = diff / 1e9; // dt = tigrTime();
-#elif 1 // accurate (beware of CPU usage)
+            // accurate (beware of CPU usage)
             ifdef(win32, timeBeginPeriod(1));
 
-            float target = (ZX_FPSMUL/100.0) * (ZX < 128 ? 50.08:50.01);
+            float target = (together ? 1.0 : ZX_FPSMUL/100.0) * (ZX < 128 ? 50.08:50.01);
 
             // be nice to os
             sys_sleep(ZX_FPSMUL > 120 ? 1 : 5);
             // complete with shortest sleeps (yields) until we hit target fps
-            dt = tigrTime();
+            dt = window_delta();
             for( float target_fps = 1.f/(target+!target); dt < target_fps; ) {
                 sys_yield();
-                dt += tigrTime();
+                dt += window_delta();
             }
 
             ifdef(win32, timeEndPeriod(1));
-#endif
         }
 
         // zxplayer quits loop early, so...
@@ -2593,7 +1727,7 @@ if( do_runahead == 0 ) {
         }
 
         // calc fps
-        static int frames = 0; ++frames;
+        static int frames = 0; frames += 1 + burst;
         static double time_now = 0; time_now += dt;
         if( time_now >= 1 ) { ZX_FPS = frames / time_now; time_now = frames = 0; /* printf("%5.2ffps\n", ZX_FPS); */ }
 
@@ -2636,17 +1770,20 @@ if( do_runahead == 0 ) {
         int rec(Tigr*);
         int gui(const char *);
         gui(dev_status);
+
+        // running program draws its own pointer: hide ours
+        if( host_mouse_captured && !browser && !num_options && mouse().cursor == 1 ) mouse_cursor(0);
         rec(ZX_PRINTUI ? app : canvas);
 
         #define LOAD(ZX,file) if(file) do { \
                 if( !load(file,ZX) ) { \
                     if( is_folder(file) ) cmdkey = 'SCAN', cmdarg = file; \
                     else alert(va("cannot open '%s' file\n", file)); \
-                } else titlebar(file), (free(ZX_MEDIA), ZX_MEDIA = strdup(file)); \
+                } else if( !strendi(file,".pok") && !strendi(file,".fx") && !strendi(file,".pal") ) titlebar(file), (free(ZX_MEDIA), ZX_MEDIA = strdup(file)), menu_loaded(games_file_title(file)); \
             } while(0)
 
         // parse drag 'n drops. reload if needed
-        for( char **list = tigrDropFiles(app,0,0); list; list = 0)
+        for( char **list = window_dropped(); list; list = 0)
         for( int i = 0; list[i]; ++i ) {
         	while( strchr("\r\n", list[i][strlen(list[i])-1]) ) list[i][strlen(list[i])-1] = '\0';
             #if TESTS
@@ -2715,6 +1852,9 @@ if( do_runahead == 0 ) {
             }
         }
 
+        // user needs to know about this one key. there are no menus until then
+        do_once menu.hint_until = time_ns() + 8000000000ull;
+
         // joffa ui
         do_once {
             time_t t = time(0);
@@ -2728,7 +1868,8 @@ if( do_runahead == 0 ) {
         const char *cmdarg_ = cmdarg; cmdarg = 0;
 
         // parse commands
-        ZX_FULLSCREEN = !tigrWindowed(app); // update var in case user pressed ALT+ENTER, or in some other external way
+        ZX_FULLSCREEN = window_fullscreen(); // update var in case user pressed ALT+ENTER, or in some other external way
+        if( cmdkey_ && lobby_command(cmdkey_, cmdarg_) ) cmdkey_ = 0;
         switch(cmdkey_) { default: 
             #if DEV
             if(cmdkey_) hexdump(&cmdkey_, sizeof(cmdkey_));
@@ -2746,13 +1887,23 @@ if( do_runahead == 0 ) {
                                 if( app_create(window_title(NULL), ZX_FULLSCREEN, 2) ) ZX_ZOOM = 2;
                                 if( app_create(window_title(NULL), 0, ZX_ZOOM) ) ZX_FULLSCREEN = 0;
 
-            break; case 'GAME':  if( ZX_BROWSER == 0 ? numgames : 1 ) browser ^= 1, ui_dialog_new(NULL);
+            break; case 'GAME':  menu_toggle(PG_GAMES);
+            break; case 'FPS':   ZX_FPSCOUNTER ^= 1; // toggle speed counter
             break; case 'MAX':   ZX_FASTCPU ^= 1; // toggle fast-forward cpu
 
             break; case 'QUIT':  alive = 0;
             break; case 'PLAY':  tape_play(1); ZX_AUTOSTOP = 0; ZX_AUTOPLAY = 0; // tape_play(!tape_playing()); /*if(!tape_inserted()) browser ^= 1; else tape_play(!tape_playing());*/ // open browser if start_tape is requested but no tape has been ever inserted
-            break; case 'PREV':  tape_prev();
-            break; case 'NEXT':  tape_next();
+            break; case 'PREV':  tape_step(-1);
+            break; case 'NEXT':  tape_step(+1);
+            break; case 'TSEL':  if( cmdarg_ ) tape_select(atoi(cmdarg_)); // cue tape to given block
+            break; case 'TLST':  menu_toggle(PG_TAPE);
+            break; case 'SAVS':  menu_toggle(PG_SAVES);
+            break; case 'INSE':  menu_insert();
+            break; case 'INST':  menu_show(FETCH_TEXT);
+            break; case 'MAPS':  menu_show(FETCH_MAP);
+            break; case 'TAPE':  if( tape_playing() ) tape_stop(); else tape_play(1); ZX_AUTOPLAY = ZX_AUTOSTOP = 0;
+            break; case 'TAUT':  ZX_AUTOPLAY ^= 1; ZX_AUTOSTOP = ZX_AUTOPLAY && tape_num_stops <= 1;
+            break; case 'FLIP':  if( !media_flip() ) menu_tell(tape_loaded() || disk_inserted() ? "No other side found. ie, Game (Side B).dsk" : "There is nothing to turn over."); else if( !menu.hotkey ) menu_tell(va("Side %s", media_side_name() ? media_side_name() : "?"));
             break; case 'STOP':  tape_stop();  ZX_AUTOPLAY = 0; ZX_AUTOSTOP = 0;
             break; case 'EJEC':  tape_reset();
 
@@ -2762,8 +1913,8 @@ if( do_runahead == 0 ) {
             break; case 'FAST':  ZX_FASTTAPE ^= 1;
 
             break; case  'RF':  ZX_RF  ^= 1; if(cmdarg_) ZX_RF  = (ZX_RF  * (cmdarg_[0] == '^')) ^ atoi(cmdarg_ + !isdigit(cmdarg_[0]));
-            break; case 'CRT':  ZX_CRT ^= 1; if(cmdarg_) ZX_CRT = (ZX_CRT * (cmdarg_[0] == '^')) ^ atoi(cmdarg_ + !isdigit(cmdarg_[0]));
-            break; case  'TV':  { static int mode = 0; do_once mode = ZX_SHADED ? 4 : ZX_RF << 1 | ZX_CRT; mode = (mode + 1) % (ZX_SHADER && ZX_SHADER[0] ? 5 : 4); if(cmdarg_) mode = atoi(cmdarg_); ZX_RF = !!(mode & 2); ZX_CRT = mode & 1; ZX_SHADED = mode == 4; app_apply_shader(); }
+            break; case 'CRT':  ZX_CRT = !ZX_CRT; if(cmdarg_) ZX_CRT = (ZX_CRT * (cmdarg_[0] == '^')) ^ atoi(cmdarg_ + !isdigit(cmdarg_[0])); ZX_CRT %= 3; ZX_SHADED = 0; app_apply_shader();
+            break; case  'TV':  { int mode = (tv_mode() + 1) % 6; if( mode == 4 && !shader ) mode++; if(cmdarg_) mode = atoi(cmdarg_) % 6; tv_setmode(mode); }
             break; case 'SHAD': app_browse_shader();
 
             break; case 'FULL': { int mode = cmdarg_ ? atoi(cmdarg_) : (ZX_FULLSCREEN ^ 1);
@@ -2772,18 +1923,18 @@ if( do_runahead == 0 ) {
             break; case 'ZOOM': { int mode = (ZX_ZOOM + !ZX_ZOOM + 1) % 6; if( !app_wouldfit(mode) ) mode = 1; if( cmdarg_ ) mode = atoi(cmdarg_);
                                 if( app_create(window_title(NULL), ZX_FULLSCREEN, mode) ) ZX_ZOOM = mode + !mode; }
 
-            break; case 'SAVE':   quicksave(0); play('cam', 1);
-            break; case 'LOAD':   quickload(0);
+            break; case 'SAVE':   save_game();
+            break; case 'LOAD':   saves_all = 0, saves_sync(), save_load(0);
 
-            break; case 'PIC':  cmdkey = 'PIC2', ZX_PRINTUI = 0 ^ (!!key_pressed( TK_SHIFT)); // resend screenshot cmd
+            break; case 'PIC':  cmdkey = 'PIC2', ZX_PRINTUI = menu_shots_ui ^ (!!key_pressed( TK_SHIFT)); // resend screenshot cmd
             break; case 'PIC_': cmdkey = 'PIC2', ZX_PRINTUI = 1 ^ (!!key_pressed( TK_SHIFT)); // resend screenshot cmd
             break; case 'PIC2':
-            break; case 'REC':  cmdkey = 'REC2', ZX_PRINTUI = 0 ^ (!!key_pressed( TK_SHIFT)); // resend recording cmd
+            break; case 'REC':  cmdkey = 'REC2', ZX_PRINTUI = menu_shots_ui ^ (!!key_pressed( TK_SHIFT)); // resend recording cmd
             break; case 'REC_': cmdkey = 'REC2', ZX_PRINTUI = 1 ^ (!!key_pressed( TK_SHIFT)); // resend recording cmd
             break; case 'REC2':
 
             break; case 'TURB':  ZX_TURBOROM ^= 1; if(tape_inserted()) boot(ZX|ZX_PENTAGON, 0|KEEP_MEDIA), reload(ZX|ZX_PENTAGON, 1); // toggle turborom and reload
-            break; case 'CLIP':  if( !app_clipboard ) app_clipboard = tigrGetClipboard(app);
+            break; case 'CLIP':  if( !app_clipboard ) app_clipboard = window_clipboard();
             break; case 'POKE':  pok_apply(cmdarg_);
 
             break; case 'ROM': // select a different rom
@@ -2797,7 +1948,7 @@ if( do_runahead == 0 ) {
                 const int   lens[] = { [1]=1*16384, [3]=1*16384, [8]=2*16384, [9]=2*16384, [12]=2*16384, [13]=4*16384, [18]=4*16384 };
                 const char *exts[] = { [1]="48",[3]="48",[8]="128",[9]="128p",[12]="+2",[13]="+3",[18]="+3" };
 
-                unlink(roms[model]);
+                unlink(va(".Spectral/Spectral.%s", exts[model]));
                 memcpy((void*)roms[model], baks[model], lens[model]);
 
                 if( rom && romlen == lens[model] ) { // select
@@ -2811,16 +1962,17 @@ if( do_runahead == 0 ) {
                 cmdkey = 'BOOT';
             }
 
-            break; case 'BOOT':  reset(0|KEEP_MEDIA); if(cmdarg_ && atoi(cmdarg_)) reload(ZX|ZX_PENTAGON, 1);
+            break; case 'BOOT':  cheats_forget(); reset(0|KEEP_MEDIA); if(cmdarg_ && atoi(cmdarg_)) reload(ZX|ZX_PENTAGON, 1);
 
                 if(rom[0x03] == 0x76) boot(ZX|ZX_PENTAGON, 0); // also wipe media on DI+HALT case (our .scr viewer) // @todo: verify
                 if(rom[0x38] == 0xFB) boot(ZX|ZX_PENTAGON, 0); // wipe on EI case (our .ay player)
 
-            break; case 'NMI':  /*if( pins & Z80_NMI ) pins &= ~Z80_NMI; else*/ pins |= Z80_NMI; RZX_reset();
+            break; case 'NMI':  zx_nmi(); RZX_reset();
 
                 if(rom[0x03] == 0x76) boot(ZX|ZX_PENTAGON, 0); // also wipe media on DI+HALT case (our .scr viewer) // @todo: verify
                 if(rom[0x38] == 0xFB) boot(ZX|ZX_PENTAGON, 0); // wipe on EI case (our .ay player)
 
+            break; case 'BASI': eject(1); ZXDB = zxdb_free(ZXDB); if(ZX_TITLE) free(ZX_TITLE), ZX_TITLE = 0; cheats_forget(); boot(ZX|ZX_PENTAGON, 0); titlebar("");
             break; case 'WIPE':
 
             #if ZX_CUSTOM_ROMS
@@ -2874,6 +2026,7 @@ if( do_runahead == 0 ) {
             // cycle many settings
             break; case 'AY':    { const int table[] = { 1,2,0,0 }; ZX_AY = table[ZX_AY]; if(cmdarg_) ZX_AY=atoi(cmdarg_); }
             break; case 'WAVE':  ZX_WAVES ^= 1;                                   if(cmdarg_) ZX_WAVES=atoi(cmdarg_);
+            break; case 'MUTE':  ZX_MUTE ^= 1;                                    if(cmdarg_) ZX_MUTE=atoi(cmdarg_);
             break; case 'LENS':  ZX_LENSLOK ^= 1;                                 if(cmdarg_) ZX_LENSLOK=atoi(cmdarg_);
             break; case 'BLUR':  ZX_BLUR = (ZX_BLUR+10)%100;                      if(cmdarg_) ZX_BLUR=atoi(cmdarg_)%100;
             break; case 'BLUM':  ZX_BLOOM = (ZX_BLOOM+10)%100;                    if(cmdarg_) ZX_BLOOM=atoi(cmdarg_)%100;
@@ -2921,21 +2074,16 @@ if( do_runahead == 0 ) {
                 if(game) free(game);
             }}
 
-            break; case 'PALB':  { const char *file = app_loadfile(ZX_FOLDER); if( file && strendi(file, ".pal") ) if( pal_load(file) ) palette_use(ZX_PALETTE = countof(ZXPalettes) - 1, 1), cmdkey = 'PAL0'; }
-            break; case 'PAL':   ZX_PALETTE = (ZX_PALETTE+1)%countof(ZXPalettes); if(cmdarg_) ZX_PALETTE=atoi(cmdarg_);    palette_use(ZX_PALETTE, 1);
+            break; case 'PALB':  { const char *file = app_loadfile(ZX_FOLDER); if( file && strendi(file, ".pal") ) if( pal_load(file) ) palette_use(ZX_PALETTE = countof(ZXPalettes) - 1, 1), menu_page() == PG_COLOURS ? (void)0 : menu_push(PG_COLOURS); }
+            break; case 'PAL':   do ZX_PALETTE = (ZX_PALETTE+1)%countof(ZXPalettes); while(!ZXPalettes[ZX_PALETTE][1]); if(cmdarg_) ZX_PALETTE=atoi(cmdarg_);    palette_use(ZX_PALETTE, 1);
             break; case 'PALP':  ZX_PALETTE_PREVIEW ^= 1;                         if(cmdarg_) ZX_PALETTE_PREVIEW=(ZX_PALETTE_PREVIEW * (cmdarg_[0] == '^')) ^ atoi(cmdarg_ + !isdigit(cmdarg_[0]));
             break; case 'MICE':  ZX_MOUSE = (ZX_MOUSE+1)%3;                       if(cmdarg_) ZX_MOUSE=atoi(cmdarg_);      if(ZX_GUNSTICK) ZX_JOYSTICKS[0] = 0; // cycle mouse/guns
             break; case 'ULA':   ZX_ULAPLUS = (ZX_ULAPLUS+1)%3;                   if(cmdarg_) ZX_ULAPLUS=atoi(cmdarg_);    // cycle ulaplus
             break; case 'RUN':   ZX_RUNAHEAD = (ZX_RUNAHEAD+1)%3;                 if(cmdarg_) ZX_RUNAHEAD=atoi(cmdarg_);   // cycle runahead mode
             break; case 'DEV':   ZX_DEBUG ^= 1;                                   if(cmdarg_) ZX_DEBUG=atoi(cmdarg_);
             break; case 'KL':    ZX_KLMODE ^= 1;                                  if(cmdarg_) ZX_KLMODE=atoi(cmdarg_);     ZX_KLMODE_PATCH_NEEDED = 1;
-            break; case 'CHAT':  ZX_LOBBY ^= 1;                                   if(cmdarg_) ZX_LOBBY=atoi(cmdarg_);
             break; case 'TENG':  ZX_AUTOLOCALE ^=1;                               if(cmdarg_) ZX_AUTOLOCALE=atoi(cmdarg_); if(ZX_AUTOLOCALE) translate(mem, 0x4000*16, 'en');
-            if(ZX_AUTOLOCALE) {
-                ui_dialog_new(NULL);
-                ui_dialog_option(0,"Game patched. Play, then go to main menu.\n\n",NULL,0,NULL);
-                ui_dialog_option(1,"OK\n",NULL,0,NULL);
-            }
+            menu_tell(ZX_AUTOLOCALE ? "Patched. Play, then go to its main menu." : "Only new games will be in their language.");
             // break; case 'POLR':  mic_low ^= 64;                                if(cmdarg_) mic_low=atoi(cmdarg_);
             break; case 'KEYB':  issue2 ^= 1;                                     if(cmdarg_) issue2=atoi(cmdarg_)==2;
 #if 0
@@ -2947,135 +2095,22 @@ if( do_runahead == 0 ) {
             break; case 'CPU':   { const float table[] = { [50]=60,[60]=100,[100]=120,[120]=150,[150]=200,[200]=400,[400]=50 };
                                  ZX_FPSMUL = table[(int)(ZX_FPSMUL)]; if(cmdarg_) ZX_FPSMUL=atoi(cmdarg_); }
 
-            break; case 'HELP':  help();
+            break; case 'HELP':  menu_toggle(PG_ABOUT);
 
             break; case 'SCAN': {
                                     const char *f = cmdarg_ && cmdarg_[0] ? cmdarg_ : app_selectfolder("Select games folder", ZX_FOLDER);
-                                    if( f ) rescan( f ), /*browser = !!numgames,*/ ui_dialog_new(NULL);
+                                    if( f ) games_scan(f), games_go(TAB_FILES, 0, ""), menu_push(PG_GAMES);
                                 }
 
             break; case 'DEVT': ZX_DEVTOOLS ^= 1;
 
             break; case 'LINK': visit(cmdarg_);
 
-            break; case 'F01': vk_redefine(1);
-            break; case 'F02': vk_redefine(2);
-            break; case 'F03': vk_redefine(3);
-            break; case 'F04': vk_redefine(4);
-            break; case 'F05': vk_redefine(5);
-            break; case 'F06': vk_redefine(6);
-            break; case 'F07': vk_redefine(7);
-            break; case 'F08': vk_redefine(8);
-            break; case 'F09': vk_redefine(9);
-            break; case 'F0:': vk_redefine(10);
-            break; case 'F0;': vk_redefine(11);
-            break; case 'F0<': vk_redefine(12);
+            break; case 'F01':case 'F02':case 'F03':case 'F04':case 'F05':case 'F06':case 'F07':case 'F08':case 'F09':case 'F0:':case 'F0;':case 'F0<':
+                                menu.key = cmdkey_ - 'F00', menu_push(PG_KEY);
 
-            break; case 'LIST': { // cmdarg in "#ID" format. @todo: add LIST redefineable cmd
-                int id = atoi(cmdarg_+1);
-                zxdb z = zxdb_search(cmdarg_, 0);
-
-                int count = 0;
-                char *list[256] = {0};
-
-                const char *url; int slot = -1;
-                ui_dialog_new("- Select media -");
-                do {
-                    url = zxdb_url(z, va("%d",++slot));
-                    if(!url) continue;
-                    puts(url);
-
-                    const char *base = strrchr(url, '/')+1;
-
-                    // common game images here only
-                    // exclude wav/mp3/ay/html/pdf/txt/pok/rzx from listing
-                    int supported = 0;
-                    if(!supported) supported |= !!strendi(base, ".sna.zip");
-                    if(!supported) supported |= !!strendi(base, ".z80.zip");
-                  //if(!supported) supported |= !!strendi(base, ".szx.zip"); // not yet fully supported (see: RaidAereoEm1934.szx.zip)
-                  //if(!supported) supported |= !!strendi(base, ".rzx.zip"); // not yet fully supported
-                    if(!supported) supported |= !!strendi(base, ".tap.zip");
-                    if(!supported) supported |= !!strendi(base, ".tzx.zip");
-                    if(!supported) supported |= !!strendi(base, ".pzx.zip"); // (see: Duel2.pzx.zip)
-                    if(!supported) supported |= !!strendi(base, ".rom.zip"); // (see: MagTheMagician.rom.zip)
-                    if(!supported) supported |= !!strendi(base, ".dsk.zip");
-                    if(!supported) supported |= !!strendi(base, ".trd.zip");
-                    if(!supported) supported |= !!strendi(base, ".scl.zip"); // (see: Seraphima.scl.zip)
-                    if(!supported) supported |= !!strendi(base, ".fdi.zip"); // (see: BlackRaven.fdi.zip)
-                    if(!supported) continue;
-
-                    if( strstri(base, "(MasterTape)") ) continue; // wat (see: Nexor)
-                    if( strstri(base, "(MasterDisk)") ) continue; // wat (see: BlinkysScarySchool)
-
-#if 0
-                    (see: Cabal.ay.zip)
-                    (see: AirborneRanger.html.zip)
-                    (see: EliteLegend_Info.pdf.zip)
-                    
-                    (see: JackTheNipper.rzx.zip)
-                    (see: FiremanSam_2.slt.zip)
-                    (see: DungDarach.wav.zip)
-                    (see: AfterBurner.mp3.zip)
-
-                    (see: TheRingOfTheInka.mdr.zip or WhereTimeStoodStill)
-                    (see: TheRingOfTheInka.mdv.zip)
-                    (see: TheRingOfTheInka.if1.zip)
-
-                    (see: CivilServiceII.mgt.zip)
-                    (see: FallingDown.d80.zip)
-                    (see: PhantomF4II.d40.zip)
-
-                    (see: ShootOutZX80.o.zip)
-                    (see: NowotnikPuzzleThe_3.p.zip)
-#endif
-
-                    // Myth-HistoryInTheMaking(MCMSoftwareSA)(SideA).dsk.zip > <DSK|(MCMSoftwareSA)(SideA)|#id#slot
-                    char pretty[256]; snprintf(pretty, 256, "%.*s", (int)(strlen(base) - 4), base); // remove zip/rar
-                    char ext[8]; snprintf(ext, 8, "%s", strrchr(pretty, '.') + 1); // find ext
-                    for( char *s = ext; *s; s++) *s = toupper(*s);
-                    const char *tags = strlen(base) > 53/*(_320/(8+1))*/ && strchr(base, '(') ? strchr(base, '(') : base;
-                    list[count++] = va("<%s|%.*s|#%d#%d", ext, (int)(strlen(tags)-8*(tags!=base)),tags, id, slot ); // compose ext|name|#id
-
-                } while(url);
-
-                // cancel
-                if( count == 0 ) ui_dialog_new(NULL);
-                // sort and queue
-                if( count > 0 ) {
-                    qsort(list, count, sizeof(char *), qsort_strcmp);
-
-                    unsigned hits = -1;
-                    unsigned type1 = *((unsigned *)list[0]);
-
-                    for( int i = 0; i < count; ++i ) {
-                        puts(list[i]);
-
-                        unsigned type2 = *((unsigned *)list[i]);
-                        int sameline = type1 == type2;
-                        type1 = type2;
-
-                        char *ext = list[i];
-                        char *name = strchr(ext, '|'); *name++ = '\0';
-                        char *zxid = strchr(name, '|'); *zxid++ = '\0';
-
-                        const char *variants[] = { // tap 2 3 4 5 .. 10
-                            ext,"𜳲","𜳳","𜳴","𜳵","𜳶","𜳷","𜳸","𜳹","𜳱𜳰",
-                        };
-                        hits = (hits + 1) * sameline;
-                        if( !sameline ) ui_dialog_separator();
-                        ui_dialog_option(1, variants[hits], name, 'ZXDB',zxid);
-
-                    }
-
-                    ui_dialog_separator(), ui_dialog_separator();
-
-                    ui_dialog_option(1|4,"\6"FOLDER_STR,"-Change media-",'GAME',0);
-
-                    ui_dialog_cancel();
-                }
-
-                zxdb_free(z);
-            }
+            break; case 'LIST': // versions of a game. cmdarg in "#ID" format
+                                if( cmdarg_ && cmdarg_[0] ) menu_game_set(va("%d", atoi(cmdarg_ + (cmdarg_[0] == '#')))), menu_push(PG_VERSIONS);
 
             break; case 'ZXDB': {
 
@@ -3088,7 +2123,8 @@ if( do_runahead == 0 ) {
                 }
 
                 // eject();
-                if( load(cmdarg_, 0) ) {
+                int model = menu_model; menu_model = 0;
+                if( load(cmdarg_, model) ) {
                 	if( ZX_MEDIA != cmdarg_ )
                     (free(ZX_MEDIA), ZX_MEDIA = strdup(cmdarg_));
                     // update titlebar
@@ -3104,261 +2140,33 @@ if( do_runahead == 0 ) {
                         if( bank && len && len < 65536 ) memcpy(rom, bank, len);
                         if( bank ) free(bank);
                         ZX_KLMODE = 0, ZX_TURBOROM = 0; // avoid further patches
-                        z80_reset(&cpu);
+                        zx_cpu_jump(0);
                     }
-                    // if not rom, and only a #NUMBER, display a menu for media selection
-                    if( !cmdarg_ && strcnt(ZX_MEDIA,'#') == 1 ) {
-                        cmdkey = 'LIST', cmdarg = va("#%d", atoi(ZX_MEDIA+1));
-                    }
+                    menu_loaded(ZXDB.ids[0] ? ZXDB.ids[2] : ZX_MEDIA);
                 } else {
                     // show error dialog
-                    ui_alert("<\2Oops!\7\n\nCannot load media. Distribution denied?");
+                    menu_tell("Cannot get it. Distribution denied?");
                 }
             }
 
-            break; case 'PAL0':
-                if( cmdarg_ &&  strcmp(cmdarg_, "^1") ) ZX_PALETTE = atoi(cmdarg_) % countof(ZXPalettes);
-                if( cmdarg_ && !strcmp(cmdarg_, "^1") ) ZX_PALETTE_PREVIEW ^= 1;
-
-                int ext = countof(ZXPaletteNames) - 1, is_ext_loaded = !!ZXPalettes[ext][1]; // !!is_file(".Spectral/Spectral.pal");
-
-                ui_dialog_new("- Toggle Palette -");
-                for( int i = 0; i < ext; ++i)
-                ui_dialog_option(1|4,va((ZX_PALETTE!=  i)+"\005%s%s",2+ZXPaletteNames[i  ],strendi(ZXPaletteNames[i  ],"\n") ? "":" "), NULL,'PAL0',va("%d",i));
-                ui_dialog_option(1|4,va((ZX_PALETTE!=ext)+"\005%s%s",2+ZXPaletteNames[ext],strendi(ZXPaletteNames[ext],"\n") ? "":" "), NULL,is_ext_loaded ? 'PAL0':'PALB',va("%d",ext));
-                ui_dialog_option(1|4,FOLDER_STR"\n\n","- Browse external .pal palette -",'PALB',NULL);
-
-                ui_dialog_checkbox2(&ZX_PALETTE_PREVIEW,"Editor  ","- Display Palette editor -",NULL);
-
-                ui_dialog_option(1,"OK\n",0,0,NULL); //'PAL',va("%d", ZX_PALETTE));
-
-            case 'PAL1':
-                cmdkey = 'PAL1';
-                palette_use(ZX_PALETTE, 1);
-
-            break; case 'RJOY': cmdkey = 'JOY0';
-            break; case 'JOY0': {
-                // 0: no, |1: cursor/protek/agf, |2: kempston, |4: sinclair1, |8: sinclair2, |16:fuller, |32:kempston2, >=256:... custom mappings
-
-                const char *buttons[] = { "<□\f\f", "<□\b\b\b\b\b\b\b\b\5√\7\f\f\f" };
-
-                #define UI_JOYSTICK(name,condition,toggle,set,hint) do { \
-                ui_dialog_option(1|4,buttons[!!(condition)],"Click here to toggle this option separately",'JOY',toggle); \
-                ui_dialog_option(1|4,va("%s\n", name),hint,'JOY',set); } while(0)
-
-                ui_dialog_new("- Toggle Joysticks -");
-
-                // num_gamepads = 4;
-                if( num_gamepads > 0 ) {
-                    ui_dialog_combo(1, "<Keyboard|Gamepad \0051|Gamepad \0052|Gamepad \0053|Gamepad \0054", "Select input device to configure", &ZX_PLAYERNUM,0,num_gamepads);
-                    ui_dialog_separator();
-                    ui_dialog_separator();
-                }
-
-                int used_fuller = 9;    for( int i = 0; i < 5; ++i ) { if(ZX_JOYSTICKS[i]&16) { used_fuller    = i; for( int j = i+1; j < 5; ++j) ZX_JOYSTICKS[j] &= ~16; }}
-                int used_kempston = 9;  for( int i = 0; i < 5; ++i ) { if(ZX_JOYSTICKS[i]& 2) { used_kempston  = i; for( int j = i+1; j < 5; ++j) ZX_JOYSTICKS[j] &=  ~2; }}
-                int used_kempstonB = 9; for( int i = 0; i < 5; ++i ) { if(ZX_JOYSTICKS[i]&32) { used_kempstonB = i; for( int j = i+1; j < 5; ++j) ZX_JOYSTICKS[j] &= ~32; }}
-                int used_cursor = 9;    for( int i = 0; i < 5; ++i ) { if(ZX_JOYSTICKS[i]& 1) { used_cursor    = i; for( int j = i+1; j < 5; ++j) ZX_JOYSTICKS[j] &=  ~1; }}
-                int used_sinclair1 = 9; for( int i = 0; i < 5; ++i ) { if(ZX_JOYSTICKS[i]& 4) { used_sinclair1 = i; for( int j = i+1; j < 5; ++j) ZX_JOYSTICKS[j] &=  ~4; }}
-                int used_sinclair2 = 9; for( int i = 0; i < 5; ++i ) { if(ZX_JOYSTICKS[i]& 8) { used_sinclair2 = i; for( int j = i+1; j < 5; ++j) ZX_JOYSTICKS[j] &=  ~8; }}
-                
-                if( used_fuller >= ZX_PLAYERNUM )    UI_JOYSTICK("Fuller",     ZX_JOYSTICKS[ZX_PLAYERNUM]&16,"^16","=16", "-Less common interface with unique key mapping-"); else ui_dialog_separator();
-                if( used_kempston >= ZX_PLAYERNUM )  UI_JOYSTICK("Kempston",   ZX_JOYSTICKS[ZX_PLAYERNUM]& 2, "^2", "=2", "-Most popular interface with wide game support-"); else ui_dialog_separator();
-                if( used_kempstonB >= ZX_PLAYERNUM ) UI_JOYSTICK("Kempston B", ZX_JOYSTICKS[ZX_PLAYERNUM]&32,"^32","=32", "-Additional Kempston interface in Port 55-"); else ui_dialog_separator();
-                if( used_cursor >= ZX_PLAYERNUM )    UI_JOYSTICK("Cursor (Protek, AGF)",ZX_JOYSTICKS[ZX_PLAYERNUM]& 1, "^1", "=1", "-Early interface with BASIC arrow keys mapping-"); else ui_dialog_separator();
-                if( used_sinclair1 >= ZX_PLAYERNUM ) UI_JOYSTICK("Interface II/Sinclair 1", ZX_JOYSTICKS[ZX_PLAYERNUM]& 4, "^4", "=4", "-Left port on Interface 2, mapped to keys 6:0-"); else ui_dialog_separator();
-                if( used_sinclair2 >= ZX_PLAYERNUM ) UI_JOYSTICK("Interface II/Sinclair 2", ZX_JOYSTICKS[ZX_PLAYERNUM]& 8,"^8","=8", "-Right port on Interface 2, mapped to keys 1:5-"); else ui_dialog_separator();
-                if( 1 )                              UI_JOYSTICK(ZX_PLAYERNUM > 0 ? "Disabled\n":"No joysticks\n",ZX_JOYSTICKS[ZX_PLAYERNUM]==0,"=0","=0", "-Disable joystick-"); else ui_dialog_separator();
-
-                ui_dialog_combo(1,"<" FIRE_STR " Autofire \5Off|" FIRE_STR " Autofire \5slow|" FIRE_STR " Autofire \5fast|" FIRE_STR " Autofire \5faster","-Select joystick autofire rate-",&ZX_JOYSTICKS_AUTOFIRE[ZX_PLAYERNUM],0,3);
-                ui_dialog_separator();
-                ui_dialog_separator();
-
-                if( 0 )
-                if( ZX_PLAYERNUM ) {
-                    ui_dialog_slider(1,"<X Deadzone direction\f\f\f\f",NULL,&ZX_JOYSTICKS_DEADZONE[ZX_PLAYERNUM][0],-100,100);
-                    ui_dialog_separator();
-                    ui_dialog_separator();
-
-                    ui_dialog_slider(1,"<Y Deadzone direction\f\f\f\f",NULL,&ZX_JOYSTICKS_DEADZONE[ZX_PLAYERNUM][1],-100,100);
-                    ui_dialog_separator();
-                    ui_dialog_separator();
-                }
-
-                ui_dialog_separator();
-                ui_dialog_checkbox2(&ZX_HORACE, "\f\f ", "- Keep Horace screenmate around while playing -", NULL );
-                if( ZX_PLAYERNUM > 0 ) {
-                    ui_dialog_option(1|4," Bindings","-Remap joystick bindings-",'PAD0',NULL);
-                }
-                ui_dialog_option(1|4," Preset\f\f","-Reset to default configuration-",'JOY', ZX_PLAYERNUM == 0 ? "=19" : ZX_PLAYERNUM == 1 ? "=4" : ZX_PLAYERNUM == 2 ? "=8" : "=0");
-                ui_dialog_option(1,"OK\n",NULL, 0,NULL);
-            }
+            break; case 'PAL0': // colours page, or a given palette
+                                if( cmdarg_ && cmdarg_[0] ) palette_use(ZX_PALETTE = atoi(cmdarg_) % countof(ZXPalettes), 1); else menu_toggle(PG_COLOURS);
+            break; case 'JOY0': menu_toggle(PG_CONTROLS);
+            break; case 'PAD0': menu_toggle(PG_PAD);
+            break; case 'FIRE': { int fire = (ZX_JOYSTICKS_AUTOFIRE[0] + 1) & 3;     if(cmdarg_) fire = atoi(cmdarg_) & 3; for( int k = 0; k < 5; ++k ) ZX_JOYSTICKS_AUTOFIRE[k] = fire; }
+            break; case 'GUNS': ZX_MOUSE = ZX_GUNSTICK ? 1 : 2;                   if(cmdarg_) ZX_MOUSE = atoi(cmdarg_) ? 2 : 1;  if(ZX_GUNSTICK) ZX_JOYSTICKS[0] = 0;
 
             break; case 'HOR2': // toggle horace (port2) @todo
             break; case 'HOR1': // toggle horace (port1)
             ZX_HORACE ^= 1; if( cmdarg_ ) ZX_HORACE = atoi(cmdarg_);
 
-            break; case 'JOY':
-
-                if( cmdarg_ ) { // toggles
-                    unsigned m = atoi(cmdarg_+1);
-                    if(cmdarg_[0]=='=') ZX_JOYSTICKS[ZX_PLAYERNUM] = m;
-                    if(cmdarg_[0]=='^') ZX_JOYSTICKS[ZX_PLAYERNUM] ^= m; // (ZX_JOYSTICK & ~m) | ((ZX_JOYSTICK & m) ^ m); // '^' case
-                    cmdkey = 'JOY0';
+            break; case 'JOY': // "=N": set, "^N": toggle. see: ZX_JOYSTICKS
+                if( cmdarg_ && cmdarg_[0] ) {
+                    unsigned m = atoi(cmdarg_ + !isdigit((byte)cmdarg_[0]));
+                    if(cmdarg_[0]=='^') ZX_JOYSTICKS[ZX_PLAYERNUM] ^= m; else ZX_JOYSTICKS[ZX_PLAYERNUM] = m;
+                    if( ZX_JOYSTICKS[0] && ZX_GUNSTICK ) ZX_MOUSE = 0; // prevent gunstick/lightgun conflict
                 }
-#if 0
-                else { // cycle
-                    // ZX_JOYSTICK = (ZX_JOYSTICK+1)%4; if(ZX_JOYSTICK==3) ZX_JOYSTICK=1|2|16;
-                    int next[] = {[0]=4,[4]=8,[8]=1,[1]=2,[2]=1|2|16,[1|2|16]=0,[255]=0};
-                    ZX_JOYSTICKS[ZX_PLAYERNUM] = next[ZX_JOYSTICKS[ZX_PLAYERNUM]];
-                }
-#endif
-                if(ZX_JOYSTICKS[0]) ZX_MOUSE = 0; // prevent gunstick/lightgun conflict
-
-            break; case 'PAD0': { // setup remap
-                memcpy(ZX_GAMEPAD_COPY_, ZX_PAD, sizeof(ZX_GAMEPAD_COPY_));
-
-                ui_dialog_new("- Gamepad to joystick/keyboard bindings -");
-
-                ui_dialog_option(0,"\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b⭠\f ⭢\f ⭡\f ⭣\f \4A\f \2B\f \5X\f \6Y\f \7LB\f RB\f LT\f RT\f LS\f RS\f Bk\f St\n",NULL,0,0);
-                for( int i = 0; i < 16; ++i)
-                    ui_dialog_option(1|2|4,i == 0 ? "▁" : i < 8 ? "." : "..",NULL,'BUT0'+i,NULL);
-
-                ui_dialog_separator();
-
-                ui_dialog_separator();
-                ui_dialog_option(1|4,"Preset ",0,'PAD3',NULL);
-                ui_dialog_option(1,"Cancel ",0,'PAD2',NULL);
-                ui_dialog_option(1,"OK\n",0,0,NULL);
-
-                cmdkey = 'PAD1';
-            }
-
-            break; case 'BUT0':case 'BUT1':case 'BUT2':case 'BUT3':case 'BUT4':case 'BUT5':case 'BUT6':case 'BUT7':
-                   case 'BUT8':case 'BUT9':case 'BUT:':case 'BUT;':case 'BUT<':case 'BUT=':case 'BUT>':case 'BUT?':
-
-            cmdkey = 'PAD1';
-
-            int slot = cmdkey_ - 'BUT0';
-            if( slot >= 0 && slot < 16 )
-            {
-                // scan option. @fixme: this is hacky
-                int option = -1;
-                for( int i = 0; i < num_options; ++i) {
-                    if( options[i].flags & 2 ) {
-                        if( strstr(options[i].text,"▁") || strstr(options[i].text,"▂") ) {
-                            // clear option
-                            (void)REALLOC((void*)options[i].text, 0);
-                            options[i].text = STRDUP(slot > 8 ? ".." : ".");
-                        }
-                        if( option < 0 ) option = i;
-                    }
-                }
-
-                if( option >= 0 ) {
-                    // clear option
-                    (void)REALLOC((void*)options[option+slot].text, 0);
-                    options[option+slot].text = STRDUP(slot > 8 ? "▁." : "▁");
-
-                    // clear mapping
-                    ZX_PAD[slot] = 0;
-                }
-            }
-
-            break; case 'PAD3': // preset remap
-                memcpy(ZX_PAD, ZX_GAMEPAD_PRESET_, sizeof(ZX_GAMEPAD_PRESET_));
-                cmdkey = 'PAD0';
-
-            break; case 'PAD2': // cancel remap
-                memcpy(ZX_PAD, ZX_GAMEPAD_COPY_, sizeof(ZX_GAMEPAD_COPY_));
-                //ZX_HORACE = 0;
-
-            break; case 'PAD1': // tick remap
-            {
-                cmdkey = 'PAD1'; // repeat
-
-                // num_buttons
-                enum { _12 = countof(ZX_PAD) };
-
-                int vk = -1;
-                // scan gamepad
-                if( ZX_PLAYERNUM ) {
-                    unsigned now = gamepad( ZX_PLAYERNUM ) & 0xffff;
-
-                    static int last = 0;
-                    if( now != last ) {
-                        if(now &  1) vk = TK_LEFT;
-                        if(now &  2) vk = TK_RIGHT;
-                        if(now &  4) vk = TK_UP;
-                        if(now &  8) vk = TK_DOWN;
-                        if(now & 16) vk = TK_TAB;
-                        last = now;
-                    }
-                }
-                // scan keyboard
-                const char *keys = keyboard();
-                if( vk < 0 )
-                for( int i = 32; i < 256; ++i ) {
-                    // if pressed down...
-                    if( !!keys[i] > !!keys[i+256] ) {
-                        vk = i;
-                        break;
-                    }
-                }
-                
-                // scan option. @fixme: this is hacky
-                int option = -1, slot = -1;
-                for( int i = 0; i < num_options; ++i) {
-                    if( options[i].flags & 2 ) {
-                        if( option < 0 )
-                            option = i;
-                        if( strstr(options[i].text,"▁") || strstr(options[i].text,"▂") )
-                            slot = i - option;
-                    }
-                }
-
-                if( option >= 0 )
-                {
-                    // guess slot
-                    for( int i = 0; i < _12; ++i )
-                        if( !ZX_PAD[i] )
-                            if( slot < 0 )
-                                slot = i;
-
-                    //
-                    const char **icons = keyicons(), **keysallowed = icons;
-
-                    if( vk == TK_BACKSPACE ) {
-
-                        // remove mapping
-                        if(slot == 0) ZX_PAD[0] = 0;
-                        else if(slot > 0 && slot < _12) ZX_PAD[--slot] = 0;
-                        else ZX_PAD[slot = _12-1] = 0;
-
-                    }
-                    else
-                    if( vk >= 0 && keysallowed[vk] ) {
-
-                        // add key to mappings. terminate if no more room.
-                        if( slot >= 0 && slot < _12 ) ZX_PAD[slot] = vk;
-                        if( slot >= 0 && slot < _12 ) while(ZX_PAD[slot]) ++slot;
-                    }
-
-                    if( key_longpress(TK_BACKSPACE) ) {
-                        memset(ZX_PAD, 0, sizeof(ZX_PAD));
-                        slot = 0;
-                    }
-
-                    for( int i = 0; i < _12; ++i ) {
-                        char buf[256];
-                        snprintf(buf, 256, "%s%s", ZX_PAD[i] ? icons[ZX_PAD[i]] : i == slot ? "▁" : ".", i < 8 ? "" : ".");
-
-                        (void)REALLOC((void*)options[option+i].text, 0);
-                        options[option+i].text = STRDUP(buf);
-                    }
-                }
-
-            }
+                else menu_toggle(PG_CONTROLS);
 
             break; case 'MP3P': // mp3 play
                 {
@@ -3421,54 +2229,16 @@ if( do_runahead == 0 ) {
                play_stream('mp3', NULL,0, 0); // stop voice
 
             break; case 'MP3L': // mp3 list
-                ui_dialog_new("-Select track-");
-
-                for( int len = 0; len >= 0; len = -1)
-                for( char *url = zxdb_url(ZXDB,"mp3"); url; url = 0)
-                for( char *data = zxdb_download(ZXDB, url, &len); data; free(data), data = 0 ) {
-                    // zxdb_unpack2(&data, &len);
-                    if( len > 2 && data[0] == 'P' && data[1] == 'K' ) {
-                        writefile(".Spectral/$$mp3.zip", data, len);
-
-                        zip *z = zip_open(".Spectral/$$mp3.zip","rb");
-                        if( z ) {
-                            for( int i = 0; i < zip_count(z); ++i ) {
-                                const char *fname = zip_name(z,i);
-                                if(!strendi(fname, ".mp3")) continue;
-
-                                int unlen = zip_size(z, i);
-                                void *unzipped = zip_extract(z, i); // @leak
-
-                                ui_dialog_option(1,va("Track %02d\n",i+1),fname,'MP3P',va("%p %d",unzipped,unlen));
-                            }
-                            zip_close(z);
-                        }
-
-                        unlink(".Spectral/$$mp3.zip");
-                    } else {
-                        ui_dialog_option(1,va("Track %02d\n",1),strrchr(url,'/')+1,'MP3P',va("%p %d",data,len));
-                        data = 0; // @leak
-                    }
-                }
-
-                ui_dialog_separator();
-                ui_dialog_option(1,"Cancel\n",NULL,'MP3M',0);
+                menu_show(FETCH_TRACKS);
 
         }
 
-    // shutdown zxdb browser if user is closing window app. reasoning for this:
-    // next z80_opdone() will never finish because we dont tick z80 when zxdb browser is enabled
-    // browser *= !window_closed();
-
-    #if 0 && NEWCORE
-    // ensure there is no pending opcode before exiting main loop: spectral.sav would be corrupt otherwise.
-    // also, do not loop indefinitely on invalid DI+HALT combo, which we use in our .SCR viewer.
-    // update: moved logic that bypasses z80_opdone(&cpu) in HALT state. rewritten as a forced/benign ZX_Key(ZX_SHIFT) operation; see: input() function.
-    // printf("%d %018llx %d %d %d\n", z80_opdone(&cpu), cpu.pins, cpu.step, IFF1(cpu), IFF2(cpu));
-    } while( z80_opdone(&cpu) ? 0 : 1 ); // (cpu.pins & Z80_HALT) && (cpu.step == 1) ? 0 : 1 ); // (cpu.pins & Z80_HALT) && (cpu.step == 1 || cpu.step==_z80_special_optable[4] || cpu.step==_z80_special_optable[5]) ? 0 : 1 );
-    #endif
+        // tell what a function key has done
+        if( menu.hotkey && cmdkey_ == menu.hotkey ) menu_report(cmdkey_), menu.hotkey = 0;
 
     } while( alive );
+
+    lobby_quit();
 
     // restore os keys
     enable_os_keys(1);
@@ -3479,8 +2249,9 @@ if( do_runahead == 0 ) {
     {
         // export state
         // media_seek[0] = voc_pos / (double)(voc_len+!voc_len);
-        for( FILE *state = fopen("Spectral.sav","wb"); state; fclose(state), state = 0) {
-            if( !export_state(state) )
+        sys_mkdir(".Spectral", 0777);
+        for( FILE *state = fopen(".Spectral/Spectral.sav","wb"); state; fclose(state), state = 0) {
+            if( !export_state(state) || !export_disciple(state) )
                 alert("Error exporting state");
         }
 
@@ -3490,7 +2261,9 @@ if( do_runahead == 0 ) {
         save_config();
     }
 
-    tigrFree(app);
+    window_destroy(app);
+    audio_quit();
+    SDL_Quit();
     return 0;
 }
 
@@ -3519,7 +2292,7 @@ int gui(const char *status) {
     }
 
     // audio, stats & debug
-    if( !browser && !do_overlay ) {
+    if( !browser ) {
         if( ZX_WAVES && ZX_AY > 0 ) {
             int count = _320;
             int tail = audio_write - count;
@@ -3531,36 +2304,26 @@ int gui(const char *status) {
             };
             draw_audio(ui, 1+3*(ZX > 48)+3*ZX_TURBOSOUND, audioch, count);
         }
-        if( ZX_LENSLOK && !num_options ) {
+        if( ZX_LENSLOK && !num_options && !browser ) {
             if( mouse().rb ) ZX_LENSLOK = 0;
             else lenslok(ui, canvas, mouse_offsets()[0], mouse_offsets()[1] );
         }
     }
 
-    int ui_click_bak = ui_click;
+    if( record_enabled() && ZXFlashFlag ) ui_print(ui, _320 - 14, 5, ui_colors, "\2" REC_STR "\7" );
+
     if( num_options ) ui_click = 0; // cancel further ui actions as long as dialog exists
-    draw_ui();
-    if( ui_click_bak ) ui_click = ui_click_bak;
+    menu_frame();
 
     if( ZX_DEBUG )
     tigrBlitAlpha(app, dbg, 0,0, 0,0, _320,_240, 1.0f);
 
     // flush ui
+    ui_layer = ui; // window may have been resized
     ui_frame_end();
 
     // draw ui on top
     tigrBlitAlpha(app, ui, 0,0, 0,0, _320,_240, 1.0f);
-
-    // draw overlay on top
-    if( do_overlay ) {
-        struct mouse m = mouse();
-        tigrRenderMap(app, overlay, m.x, m.y, m.buttons, -m.wheel);
-    }
-
-    // draw chat on top
-    if( ZX_LOBBY ) {
-        chat_draw(app);
-    }
 
     // render dialog modal on top
     if( ui_dialog_render(dialog, mouse().wheel) ) {
@@ -3571,7 +2334,7 @@ int gui(const char *status) {
     // companion screenmate, aka co-op for kids. used to be a test for gamepad bindings
     // @todo: coyote time
     // @todo: allow jumping right before touching the ground
-    if( ZX_HORACE || cmdkey == 'JOY0' || cmdkey == 'JOY1' ) {
+    if( ZX_HORACE && !browser ) {
 
         char *keys = keyboard();
 
@@ -3589,7 +2352,7 @@ int gui(const char *status) {
         unsigned oldl = old & 1, oldr = old & 2, oldu = old & 4, oldd = old & 8, olda = old & 16;
         unsigned padl = pad & 1, padr = pad & 2, padu = pad & 4, padd = pad & 8, pada = pad & 16;
 
-        int _230 = _240 - 2 * ZX_CRT; //-10;
+        int _230 = _240 - 2 * !!ZX_CRT; //-10;
 
         const char *smile = "";
         const char *stand = ""; // alternate 
@@ -3782,7 +2545,7 @@ int rec(Tigr *canvas) {
     // videos
     if( cmdkey == 'REC2' ) {
         /**/ if( record_enabled() ) record_stop(), play('tape', 0);
-        else switch( record_start(va("%s-%04x.mp4", window_title(NULL), file_counter(SLOT_MP4)), window_width(), window_height(), 50) ) {
+        else switch( record_start(va("%s-%04x.mp4", window_title(NULL), file_counter(SLOT_MP4)), canvas->w, canvas->h, 50) ) {
                 default: alert("Cannot record video");
                 break; case 2: play('tape', 1);
                 break; case 1: alert("FFMPEG" ifdef(win32,".exe","") " not " ifdef(win32,"found","installed") ".\nUsing suboptimal MPEG1 encoder.\n"); play('tape', 1);

@@ -4,34 +4,40 @@ on:
   push:
     paths:
     - '.github/workflows/build.yml'
+    - 'MAKE.bat'
     - 'src/**'
   pull_request:
     paths:
     - '.github/workflows/build.yml'
+    - 'MAKE.bat'
     - 'src/**'
-
-env:
-  CMAKE_BUILD_TYPE: Release
-  CMAKE_GENERATOR_PLATFORM: x64
+  workflow_dispatch:
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: windows-2022 # same one as release.yml
 
     steps:
     - uses: actions/checkout@v4
+    - uses: ilammy/msvc-dev-cmd@v1 # for rc.exe, cl.exe, dumpbin.exe
 
-    - name: Configure CMake
-      run: >-
-        cmake
-        -S "${{github.workspace}}/.github"
-        -B "${{github.workspace}}/build"
-        -DCMAKE_BUILD_TYPE=${{env.CMAKE_BUILD_TYPE}}
-        -DCMAKE_GENERATOR_PLATFORM=${{env.CMAKE_GENERATOR_PLATFORM}}
+    # SDL3 is static, and takes a few minutes. it changes only with its version, which is in MAKE.bat
+    - uses: actions/cache@v4
+      with:
+        path: .sdl3/sdl3
+        key: sdl3-static-windows-2022-${{ hashFiles('MAKE.bat') }}
 
+    # exactly the same build as in release.yml
     - name: Build
-      run: >-
-        cmake
-        --build "${{github.workspace}}/build"
-        --config ${{env.CMAKE_BUILD_TYPE}}
-        --verbose
+      shell: cmd
+      run: MAKE.bat
+
+    - name: Check that no dlls are needed
+      shell: cmd
+      run: MAKE.bat deps
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: Spectral-unsigned
+        path: ./Spectral.exe
+        if-no-files-found: error

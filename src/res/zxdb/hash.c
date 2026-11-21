@@ -2,7 +2,7 @@
 copy /y Spectral.db.gz s.gz
 gzip -d -f s.gz
 
-cl hash.c
+cl hash.c /I ..\..
 hash.exe < s > s2
 sort s2 > s3
 find /C "/" s3
@@ -14,7 +14,6 @@ del s3
 */
 
 #include "../../3rd.h"
-#include "../../sys_string.h"
 int main(int argc, char **argv) {
 	char buffer[256], line1[256], line2[256];
 

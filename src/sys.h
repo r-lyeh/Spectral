@@ -1,26 +1,17 @@
-#include "sys_xplat.h"
-
-#include "sys_db.h"
-#include "sys_file.h"
-#include "sys_string.h"
-#include "sys_sleep.h"
-#include "sys_video.h"
-#include "sys_window.h"
-#include "sys_keyboard.h"
-#include "sys_audio.h"
-#include "sys_mouse.h"
-#include "sys_gamepad.h"
-#include "sys_ui.h"
-#include "sys_ansi.h"
-#include "sys_network.h"
-#include "sys_embed.h"
-#include "sys_ffmpeg.h"
-
-#define VALNEW(v) v
-#define VALDEL(v) 0
-#include "sys_map.h"
-
-#include "sys_zip.h"
+#include "backend/sys_oskeys.h"
+#define window Tigr
+#include "video/video.h"
+#include "video/rf.h"
+#include "backend/sys_window.h"
+#include "backend/sys_keyboard.h"
+#include "backend/sys_audio.h"
+#include "backend/sys_mouse.h"
+#include "backend/sys_gamepad.h"
+#include "backend/sys_camera.h"
+#include "ui/sys_map2d.h"
+#include "ui/sys_ui.h"
+#include "net/sys_network.h"
+#include "video/sys_ffmpeg.h"
 
 static uint64_t splitmix64(uint64_t *x){
     uint64_t z = (*x += 0x9e3779b97f4a7c15ULL);
