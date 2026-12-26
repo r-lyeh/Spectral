@@ -8,7 +8,7 @@
 unsigned dasm_pc;
 char dasm_str[128+1] = {0};
 uint8_t z80dasm_read(void *user_data) {
-    uint8_t data = READ8(dasm_pc);
+    uint8_t data = READ8((word)dasm_pc); // instructions at FFFF continue at 0000
     return ++dasm_pc, data;
 }
 void z80dasm_write(char c, void *user_data) {
@@ -20,7 +20,7 @@ char* z80dasm(unsigned pc) {
 
     char hexdump[128], *ptr = hexdump;
     for(int x=0;x<bytes;++x)
-    ptr += sprintf(ptr, "%s%02X", " "+(!x), READ8(pc+x));
+    ptr += sprintf(ptr, "%s%02X", " "+(!x), READ8((word)(pc+x)));
 
     char bank[8];
     sprintf(bank, "%d%d%d%d", !!(page128&16), (page128&8?7:5), 2, page128&7);
@@ -34,7 +34,7 @@ char* dis(unsigned pc, unsigned lines) {
 
     for( unsigned y = 0; y < lines; ++y ) {
         char *line = z80dasm(pc);
-        pc += line[0] - '0';
+        pc = (word)(pc + line[0] - '0');
         ptr += sprintf(ptr, "%s\n", line+1);
     }
 

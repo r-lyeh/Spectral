@@ -308,6 +308,7 @@ int rom_patch_trap() {
 }
 
 void rom_patch_turbo() {
+    if( rzx.mode == RZX_PLAYBACK ) return;
     if(rom_patches & TURBO_PATCH) return;
 
     rom_patches |= TURBO_PATCH;
@@ -371,6 +372,7 @@ IF_TURBOROM_TURBO(
 }
 
 void rom_patch_klmode(unsigned pc) {
+    if( rzx.mode == RZX_PLAYBACK ) return;
     // if hot patch needed
     if( ZX_KLMODE_PATCH_NEEDED ) 
 
@@ -379,19 +381,9 @@ void rom_patch_klmode(unsigned pc) {
 
     {
 
-        // 0x15E1 used to be a stable hook for a long time, which worked in all models too.
-        // these addresses are fluctuating now since Z80 INT placement has changed recently
-        // @fixme: make them a stable/fixed address that does not need maintenance.
-        // @fixme: find another less hacky PC addr other than 0x15E1
-        unsigned pcs[] = {
-            [16]=0x15E1,
-            [48]=0x1600,
-            [128]=0x15E7,
-            [200]=0x15E7,
-            [210]=0x15DF,
-            [300]=0x15DF,
-        };
-        if( pc != pcs[ZX] ) return;
+        // wait until ROM is reading the keyboard: WAIT_KEY (0x15DE), INPUT_AD (0x15E6), or KEY_INPUT (0x10A8). all models have them there.
+        // it does not matter where exactly, so INT placement does not matter either.
+        if( !((pc >= 0x15DE && pc <= 0x15EF) || (pc >= 0x10A8 && pc <= 0x10BB)) ) return;
 
         int rombank = GET_MAPPED_ROMBANK();
         int basicbank = GET_BASIC_ROMBANK();
@@ -423,30 +415,50 @@ void rom_patch_klmode(unsigned pc) {
     }
 }
 
-int translate(char *ptr, int size, int locale) { 
+static int translate_at(byte *at, const byte *end, const byte *begin) { // returns length of the text, if there was anything to translate
+    int best = 0, len = 0;
+    for( int i = 0; i < countof(any2en); ++i ) { // longest one. "PULSA UNA TECLA" goes before "PULSA"
+        const char *from = any2en[i][0];
+        if( from[0] != (at[0] & 0x5F) ) continue;
+        int n = strlen(from), k = 0, upper = 0;
+        if( n <= len || at + n >= end ) continue;
+        for( ; k < n; ++k ) {
+            byte c = at[k]; if( k == n-1 ) c &= 0x7F; // bit 7 in last char is a common way to end strings
+            if( from[k] == ' ' ? c != ' ' : (c & ~0x20) != from[k] ) break;
+            upper += c != ' ' && !(c & 0x20);
+        }
+        if( k < n || (!(at[n-1] & 0x80) && isalpha(at[n])) ) continue; // whole words only
+        int spaces = 0; for( const char *c = from; *c; ++c ) spaces += *c == ' ';
+        if( upper != n - spaces && upper > 1 + spaces ) continue; // neither ABAJO, Abajo or abajo. it is code
+        if( n < 5 ) { // too short: it might be code. there has to be more text around
+            int text = n; 
+            for( const byte *c = at - 1; c >= begin && *c >= 32 && *c < 127 && text < 10; --c ) ++text;
+            if( !(at[n-1] & 0x80) ) for( const byte *c = at + n; c < end && (*c & 127) >= 32 && (*c & 127) < 127 && text < 10; ++c ) { ++text; if( *c & 128 ) break; }
+            if( text < 8 ) continue;
+        }
+        best = i, len = n;
+    }
+    if( !len ) return 0;
+
+    const char *to = any2en[best][1];
+    int big = !(at[0] & 0x20), all = !(at[1] & 0x20), last = at[len-1] & 0x80, n = strlen(to);
+    for( int k = 0; k < len; ++k ) at[k] = k >= n ? ' ' : to[k] != ' ' && !(all || (big && (!k || to[k-1] == ' '))) ? to[k] | 0x20 : to[k];
+    at[len-1] |= last;
+    return len;
+}
+int translate(char *ptr, int size, int locale) {
     if( !(!!ptr * size) )
         return 0;
 
-    // @todo: provide more translations in both ways en<-->ru<-->es<-->cz
+    // @todo: other ways than any>en. and cyrillic: every game has its own font and encoding
     // @todo: move these definitions to a .ini file
 
     // if( locale != 'en' ) return;
 
     int patches = 0;
-    for( int i = (sizeof(any2en) / sizeof(any2en[0])); --i >= 0; ) { // important: patch in reverse order
-        char *t1 = va("%s", any2en[i][0]);
-        char *t2 = va("%s%*.s", any2en[i][1], strlen(any2en[i][0]) - strlen(any2en[i][1]), "");
-        if( strlen(t1) == strlen(t2) ) {
-            // patch regular text
-            patches += patch( ptr, ptr + size, t1, t2, strlen(t2) );
-            // same than above, but 0x80 ended now 
-            // (this is a common ZX practise to signal end of string)
-            t1[strlen(t1)-1] |= 0x80,
-            t2[strlen(t2)-1] |= 0x80,
-            patches += patch( ptr, ptr + size, t1, t2, strlen(t2) );
-        } else {
-            zx_alert(va("Error: %s/%s translation length mismatch",t1,t2));
-        }
+    for( byte *p = (byte*)ptr, *begin = p, *end = p + size; p < end; ) {
+        int len = isalpha(*p) && (p == begin || !isalpha(p[-1])) ? translate_at(p, end, begin) : 0;
+        patches += !!len, p += len + !len;
     }
     printf("%d translation patch(es) found\n", patches);
     return patches;

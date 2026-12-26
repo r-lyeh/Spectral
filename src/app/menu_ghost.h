@@ -1,5 +1,4 @@
-// our mascot floats next to the headline of the main menu. it is drawn straight on the window, at its full resolution, and not in our
-// bitmap: pixels are too big in there. see: video_sprite()
+// our mascot floats next to the headline of the main menu. it is drawn in the bitmap of the menus, so it has the same pixels as the text.
 //
 // picture is res/img/noto_1f47b.png at 128x128. noto emoji, (c) google. apache license 2.0
 
@@ -123,30 +122,31 @@ static const unsigned char menu_ghost_png[3615] = {
 };
 
 static void menu_ghost_frame() { // once per frame, after the menu
-    static rgba *whole, *scaled; static int size, side;
-    if( !menu_ghost.on || num_options ) { menu_ghost.on = 0, video_sprite(NULL, 0, 0, 0,0,0,0); return; }
-    menu_ghost.on = 0; // menu asks for it in every frame
+    static TPixel tiny[GHOST_SIZE * GHOST_SIZE]; static int ready;
+    int on = menu_ghost.on && !num_options; menu_ghost.on = 0; // menu asks for it in every frame
+    if( !on ) return;
 
-    int want = GHOST_SIZE * os.scale; if( want > 128 ) want = 128;
-    if( !whole ) { whole = ui_image(menu_ghost_png, sizeof(menu_ghost_png), 128, 128, 0); if( !whole ) return; }
-    if( want != size ) { // shrink it. each pixel is an average. alpha is premultiplied
-        size = want, scaled = realloc(scaled, (size + 2) * (size + 2) * 4), side = size + 2; memset(scaled, 0, side * side * 4); // empty edge: smooth when it moves
-        for( int y = 0; y < size; ++y ) for( int x = 0; x < size; ++x ) {
-            float sum[4] = {0}, total = 0, x0 = x * 128.f / size, x1 = (x+1) * 128.f / size, y0 = y * 128.f / size, y1 = (y+1) * 128.f / size;
-            for( int j = (int)y0; j < y1 && j < 128; ++j ) for( int i = (int)x0; i < x1 && i < 128; ++i ) {
-                float k = ((i+1 < x1 ? i+1 : x1) - (i > x0 ? i : x0)) * ((j+1 < y1 ? j+1 : y1) - (j > y0 ? j : y0)); TPixel c; c.rgba = whole[i + j * 128];
+    if( !ready ) { // shrink it once. each pixel is an average. alpha is premultiplied
+        rgba *whole = ui_image(menu_ghost_png, sizeof(menu_ghost_png), 128, 128, 0); if( !whole ) return;
+        for( int y = 0; y < GHOST_SIZE; ++y ) for( int x = 0; x < GHOST_SIZE; ++x ) {
+            enum { N = 128 }; float sum[4] = {0}, total = 0;
+            float x0 = x * (float)N / GHOST_SIZE, x1 = (x+1) * (float)N / GHOST_SIZE, y0 = y * (float)N / GHOST_SIZE, y1 = (y+1) * (float)N / GHOST_SIZE;
+            for( int j = (int)y0; j < y1 && j < N; ++j ) for( int i = (int)x0; i < x1 && i < N; ++i ) {
+                float k = ((i+1 < x1 ? i+1 : x1) - (i > x0 ? i : x0)) * ((j+1 < y1 ? j+1 : y1) - (j > y0 ? j : y0)); TPixel c; c.rgba = whole[i + j * N];
                 sum[0] += c.r * c.a * k, sum[1] += c.g * c.a * k, sum[2] += c.b * c.a * k, sum[3] += c.a * k, total += k;
             }
             TPixel c; c.r = sum[0] / total / 255 + 0.5f, c.g = sum[1] / total / 255 + 0.5f, c.b = sum[2] / total / 255 + 0.5f, c.a = sum[3] / total + 0.5f;
-            scaled[(x+1) + (y+1) * side] = c.rgba;
+            tiny[x + y * GHOST_SIZE] = c;
         }
+        ready = 1;
     }
 
-    // where it goes. picture may be curved
+    // it floats
     double t = time_ns() / 1e9;
-    float W = os.pos[2] - os.pos[0], H = os.pos[3] - os.pos[1]; if( W < 1 || H < 1 ) return;
-    float u = (menu_ghost.x + GHOST_SIZE / 2.f + sin(t * 1.1) * 1.4f) / _320, v = (menu_ghost.y + GHOST_SIZE / 2.f + sin(t * 2.2) * 2.6f) / _240, x = u, y = v;
-    for( int i = 0; i < 6; ++i ) { float a = x, b = y; video_unwarp(&a, &b); x -= a - u, y -= b - v; }
-    float half = side * (GHOST_SIZE * os.scale / (float)size) / 2;
-    video_sprite(scaled, side, side, os.pos[0] + x * W - half, os.pos[1] + y * H - half, os.pos[0] + x * W + half, os.pos[1] + y * H + half);
+    int left = (int)floor(menu_ghost.x + sin(t * 1.1) * 1.4 + 0.5), top = (int)floor(menu_ghost.y + sin(t * 2.2) * 2.6 + 0.5);
+    for( int y = 0; y < GHOST_SIZE; ++y ) for( int x = 0; x < GHOST_SIZE; ++x ) {
+        int X = left + x, Y = top + y; if( X < 0 || Y < 0 || X >= ui->w || Y >= ui->h ) continue;
+        TPixel c = tiny[x + y * GHOST_SIZE], *to = &ui->pix[X + Y * ui->w]; int k = 255 - c.a;
+        to->r = c.r + to->r * k / 255, to->g = c.g + to->g * k / 255, to->b = c.b + to->b * k / 255, to->a = c.a + to->a * k / 255;
+    }
 }

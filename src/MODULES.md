@@ -36,6 +36,8 @@ Umbrella headers: `core/core.h`, `3rd.h` (core + SDL3 + vendored libs), `sys.h` 
 - PC traps (TR-DOS, DISCiPLE, Multiface) live in `zx_mem_fetch()`, in `zx/zx.h`.
 - audio is rendered lazily: `audio_sync()` must be called before changing anything that can be heard.
 
+`tests/timing.c` checks contention, floating bus, border and INT against their documented T-states.
+
 `tests/z80ref/cosim.c` runs random code on both cores and compares every bus access. Run it after touching any of the above:
 
 ```
@@ -47,7 +49,8 @@ cc src/tests/z80ref/cosim.c -I src -w -O2 -o cosim && ./cosim 3000000
 PAL composite keeps its sharpness at any window size: `pal_hres`/`pal_vres` (`video/3rd_palcrt.h`) make scanlines longer, instead
 of stretching them, and there is exactly one scanline per row. Decoding runs in all available CPU cores.
 
-Window contents are a small bitmap (`app`), shown through one of these looks:
+Window has two layers: the picture (`screen`), and menus on top of it (`app`). Each one has its own zoom. See `backend/sys_window.h`.
+Picture is a small bitmap, shown through one of these looks:
 
 | look              | how                                                                                     |
 |-------------------|-----------------------------------------------------------------------------------------|

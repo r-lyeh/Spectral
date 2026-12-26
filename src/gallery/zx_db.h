@@ -29,6 +29,7 @@ zxdb    zxdb_dup(const zxdb);
 
 struct map zxdb2;
 char *zxdb_alloc;
+static char **zxdb_entries; static int zxdb_num_entries; // all of them
 
 int zxdb_count() {
     return map_count(&zxdb2);
@@ -86,6 +87,8 @@ bool zxdb_initmem(const char *blob, const int len) {
 
         // inscribe entry, which goes from [entry,ptr)
         ptr[-1] = '\0';
+        if( !(zxdb_num_entries & 1023) ) zxdb_entries = realloc(zxdb_entries, sizeof(char*) * (zxdb_num_entries + 1024));
+        zxdb_entries[zxdb_num_entries++] = entry;
         char *zxid;
         char *year  = strchr(entry, '|')+1; assert(year);  zxid  = va("#%.*s", year-entry-1, entry);
         char *title = strchr(year,  '|')+1; assert(title);
@@ -165,6 +168,9 @@ void zxdb_add_downloads(zxdb *z, char **downloads) {
         // exclude types we are not likely going to ever use.
         char download_type = atoi(strchr(strchr(downloads[i],'|')+1,'|')+1);
         if( !strchr(accepted_types, download_type) ) continue;
+
+        // owners do not want these ones to be shared. links go nowhere. see: sidewize, crosswize
+        if( !strncmp(downloads[i], "/denied/", 8) ) continue;
 
         // exclude .pdf instructions. i dont really want to support this right now
         char *ext = strrchr(downloads[i], '.');
@@ -458,14 +464,199 @@ static char *zxdb_filename2title(const char *filename, int full_form) {
     return s;
 }
 
-zxdb zxdb_search(const char *id, int allow_multiple) { // game.tap or #13372
-    // @todo: extract hints from filename (like publisher or year) to disambiguate multiple search hits.
-    // See: Jaws(1984).tap vs Jaws(AlternativeSoftwareLtd).tzx
+// identify local files by name ------------------------------------------------
+//
+// "Barbarian (1988)(Melbourne House).tzx", "Barbarian-TheUltimateWarrior(Kixx).tap", "saboteur2.tap", "Fist II - The Legend Continues.z80"...
+// every entry gets some points: title or alias first, then year and publisher, if there are any in the name. best one wins, unless
+// there is another one that is as good: it is better to know nothing than to show the facts of some other game.
 
+static struct zxdb_name { char *title, *main, *alias; } *zxdb_names; // same order. see zxdb_plain(). `main` has no subtitle
+
+static int zxdb_same(const char *a, const char *b, int n) { // ignoring case
+    while( n > 0 && tolower((byte)*a) == tolower((byte)*b) ) ++a, ++b, --n;
+    return n <= 0;
+}
+static char *zxdb_plain(const char *s, int len, char *out, int cap) { // only letters and digits. "Olli & Lissa III", "OlliAndLissa3" > "ollilissa3"
+    static const char latin[] = "aaaaaaaceeeeiiiidnooooo*ouuuuypsaaaaaaaceeeeiiiidnooooo*ouuuuypy"; // U+00C0..U+00FF
+    static const struct { const char *from, *to; } words[] = { {"ii","2"}, {"iii","3"}, {"iv","4"}, {"v","5"}, {"vi","6"}, {"vii","7"}, {"viii","8"}, {"and",""}, {"y",""}, {"n",""}, {"the",""} };
+    int n = 0, word = 0, prev = 0; // where current word starts, and kind of previous char: 1 lower, 2 upper, 3 digit
+    for( int i = 0; i <= len; ++i ) {
+        int c = i < len ? (byte)s[i] : 0, kind = 0, skip = 0;
+        if( c == 0xC3 && i+1 < len && ((byte)s[i+1] & 0xC0) == 0x80 ) c = latin[s[i+1] & 0x3F], skip = 1, kind = 1;
+        else if( c >= 'a' && c <= 'z' ) kind = 1;
+        else if( c >= 'A' && c <= 'Z' ) kind = 2, c += 32;
+        else if( c >= '0' && c <= '9' ) kind = 3;
+        if( !kind && c == '\'' && prev ) continue; // don't
+        if( !kind || (prev == 1 && kind == 2) || (prev && (prev == 3) != (kind == 3)) ) { // end of word
+            out[n] = 0;
+            for( int w = 0; w < countof(words) && n > word; ++w ) if( !strcmp(out + word, words[w].from) ) { if( word || words[w].to[0] == 0 ) strcpy(out + word, words[w].to), n = word + strlen(words[w].to); break; }
+            word = n;
+        }
+        if( kind && c != '*' && n < cap - 2 ) out[n++] = c;
+        prev = kind, i += skip;
+    }
+    return out[n] = 0, out;
+}
+static const char *zxdb_field(const char *entry, int num, int *len) { // "id|year|title|alias|publisher|..."
+    while( num-- > 0 ) entry = strchr(entry, '|') + 1;
+    return *len = strcspn(entry, "|\n"), entry;
+}
+static int zxdb_main(const char *s, int len) { // length of title, without subtitle
+    for( int i = 1; i < len; ++i ) {
+        if( s[i] == ':' || (s[i] == ',' && i+1 < len && s[i+1] == ' ') ) return i;
+        if( i+2 < len && (s[i] == ' ' || s[i] == '_') && s[i+1] == '-' && (s[i+2] == ' ' || s[i+2] == '_') ) return i;
+        if( i+1 < len && s[i] == '-' && isupper((byte)s[i+1]) && !isupper((byte)s[i-1]) && !strchr(s, ' ') ) return i; // Barbarian-TheUltimateWarrior
+    }
+    return len;
+}
+static int zxdb_article(const char *s, int len) { // "Hobbit, The": length without it
+    static const char *list[] = { ", The", ", A", ", An", ", El", ", La", ", Los", ", Las", ", Il", ", O", ", Os", ", As", ", Le", ", Les", ", Der", ", Die", ", Das" };
+    for( int i = 0; i < countof(list); ++i ) { int n = strlen(list[i]); if( len > n && zxdb_same(s + len - n, list[i], n) ) return len - n; }
+    return len;
+}
+static char *zxdb_title(const char *s, int len, char *out, int cap) { // same as zxdb_plain(), without articles at both sides
+    static const char *list[] = { "A ", "An ", "El ", "La ", "Los ", "Las ", "Il ", "O ", "Os ", "As ", "Le ", "Les ", "Der ", "Die ", "Das " };
+    int n = zxdb_article(s, len);
+    if( n == len ) for( int i = 0; i < countof(list); ++i ) { int k = strlen(list[i]); if( len > k + 2 && zxdb_same(s, list[i], k) ) { s += k, n -= k; break; } }
+    return zxdb_plain(s, n, out, cap);
+}
+static int zxdb_fame(const char *entry) { // how much material is there about it
+    int n = 0; while( (entry = strchr(entry, '\n')) ) n += *++entry == '/';
+    return n;
+}
+static int zxdb_tail(const char *s, int len) { // "Outrun - Tape 2 - Side 1", "renegade128", "Exolon v1.0": length without it
+    for( int again = 1; again; ) {
+        again = 0;
+        while( len > 0 && strchr(" -_.,", s[len-1]) ) --len;
+        int i = len; while( i > 0 && isalnum((byte)s[i-1]) ) --i; // last word
+        char word[16]; snprintf(word, sizeof(word), "%.*s", len - i, s + i);
+        for( char *c = word; *c; ++c ) *c = tolower((byte)*c);
+        if( i > 2 && (!strcmp(word, "48k") || !strcmp(word, "128k") || !strcmp(word, "48") || !strcmp(word, "128") || !strcmp(word, "bugfix")) ) { len = i, again = 1; continue; }
+        if( len > 5 && isalpha((byte)s[len-4]) && !strncmp(s + len - 3, "128", 3) ) { len -= 3, again = 1; continue; }
+        if( len > 5 && isalpha((byte)s[len-3]) && !strncmp(s + len - 2, "48", 2) ) { len -= 2, again = 1; continue; }
+        if( i > 2 && (word[1] == 0 || (isdigit((byte)word[0]) && word[2] == 0)) ) { // side A, tape 1, SideB
+            int j = i; while( j > 0 && strchr(" _-", s[j-1]) ) --j;
+            static const char *what[] = { "side", "tape", "part", "disk", "disc", "cara", "release" };
+            for( int k = 0; k < countof(what); ++k ) { int n = strlen(what[k]); if( j > n + 1 && zxdb_same(s + j - n, what[k], n) && !isalpha((byte)s[j-n-1]) ) { len = j - n, again = 1; break; } }
+        }
+    }
+    return len;
+}
+
+static const char *zxdb_identify(const char *filename) { // returns an entry, or NULL
+    if( !zxdb_names ) {
+        zxdb_names = calloc(zxdb_num_entries + 1, sizeof(zxdb_names[0]));
+        for( int i = 0; i < zxdb_num_entries; ++i ) {
+            char buf[512]; int len; const char *t = zxdb_field(zxdb_entries[i], 2, &len);
+            zxdb_names[i].title = strdup(zxdb_title(t, len, buf, sizeof(buf)));
+            int main = zxdb_main(t, len); if( main != len ) zxdb_names[i].main = strdup(zxdb_title(t, main, buf, sizeof(buf)));
+            t = zxdb_field(zxdb_entries[i], 3, &len); if( len ) zxdb_names[i].alias = strdup(zxdb_title(t, len, buf, sizeof(buf)));
+        }
+    }
+
+    // name, without folder and extensions
+    char name[512];
+    const char *base = filename; for( const char *c = filename; *c; ++c ) if( (*c == '/' || *c == '\\') && c[1] ) base = c + 1;
+    snprintf(name, sizeof(name), "%s", base);
+    for( char *dot; (dot = strrchr(name, '.')) && dot != name && strlen(dot) <= 5 && strlen(dot) > 1 && dot[1] != ' ' && !(isdigit((byte)dot[1]) && isdigit((byte)dot[-1])); ) *dot = 0;
+    if( !name[0] ) return NULL;
+    char whole[512]; zxdb_plain(name, strlen(name), whole, sizeof(whole));
+
+    // hints: (1988)(Melbourne House)[a]
+    int year = 0, k128 = 0; char brand[128] = "";
+    for( char *c = name; (c = strpbrk(c, "([")); ) {
+        int n = strcspn(++c, ")]"), num = atoi(c);
+        if( n >= 4 && num >= 1980 && num < 2100 ) { if( !year ) year = num; }
+        else if( n >= 3 && !strncmp(c, "128", 3) ) k128 = 1;
+        else if( c[-1] == '(' && n > 2 && !isdigit((byte)c[0]) && !brand[0] ) zxdb_plain(c, n, brand, sizeof(brand));
+    }
+
+    // title. most to least specific
+    int len = strcspn(name, "(["); if( !len ) return NULL;
+    char full[512], cut[512], main[512];
+    zxdb_title(name, len, full, sizeof(full));
+    int tail = zxdb_tail(name, len); zxdb_title(name, tail, cut, sizeof(cut));
+    zxdb_title(name, zxdb_main(name, tail), main, sizeof(main));
+    if( !cut[0] ) return NULL;
+
+    int best = 0, fame = 0, rival = 0; const char *found = NULL; // rival: fame of the best known one, among the ones that match as well
+    for( int i = 0; i < zxdb_num_entries; ++i ) {
+        const struct zxdb_name *z = &zxdb_names[i]; int pts = 0, n;
+        /**/ if( !strcmp(full, z->title) ) pts = 100;
+        else if( !strcmp(cut, z->title) ) pts = 98;
+        else if( z->alias && (!strcmp(full, z->alias) || !strcmp(cut, z->alias)) ) pts = 95;
+        else if( z->main && !strcmp(cut, z->main) ) pts = 88;
+        else if( main[0] && !main[1] ) pts = 0;
+        else if( strcmp(main, cut) && (!strcmp(main, z->title) || (z->alias && !strcmp(main, z->alias))) ) pts = 80;
+        else if( strcmp(main, cut) && z->main && !strcmp(main, z->main) ) pts = 74;
+        else if( (n = strlen(cut)) >= 8 && !strncmp(cut, z->title, n) ) pts = 66; // names are cut sometimes
+        if( !pts ) continue;
+
+        const char *e = zxdb_entries[i], *f;
+        int y = atoi(zxdb_field(e, 1, &n)), known = y >= 1980 && y < 2100;
+        if( year && known ) pts += y == year ? 20 : abs(y - year) == 1 ? 10 : -12;
+        if( brand[0] ) {
+            char other[128]; f = zxdb_field(e, 4, &n); zxdb_plain(f, n, other, sizeof(other));
+            if( other[0] && (strstr(other, brand) || strstr(brand, other)) ) pts += 30;
+        }
+        f = zxdb_field(e, 5, &n); if( k128 && memstr(f, n, "128") ) pts += 4;
+        // same name as any of its tapes, disks... rereleases are told apart in here: Barbarian(Kixx).tzx
+        for( f = strchr(e, '\n'); f; f = strchr(f, '\n') ) {
+            if( *++f != '/' ) continue;
+            const char *end = f + strcspn(f, "|\n"), *b = end; while( b > f && b[-1] != '/' ) --b;
+            const char *dot = memchr(b, '.', end - b); char other[512];
+            if( dot && !strcmp(zxdb_plain(b, dot - b, other, sizeof(other)), whole) ) { pts += 40; break; }
+        }
+        if( pts < best - 2 ) continue;
+        int k = zxdb_fame(e);
+        if( pts > best + 2 ) best = pts, found = e, fame = k, rival = 0;
+        else if( k > fame ) best = pts > best ? pts : best, found = e, rival = fame, fame = k;
+        else if( k > rival ) rival = k;
+        else rival += !rival;
+    }
+    return best >= 76 && (!rival || (fame >= 8 && fame >= rival * 3)) ? found : NULL; // many games share their names. guess only if one of them is famous
+}
+
+static const char *zxdb_tape_title(const char *filename) { // "Title (Year)(Brand)" as written inside a .tzx or .pzx file, or NULL. for files with odd names: QOS.tzx
+    if( !strendi(filename, ".tzx") && !strendi(filename, ".pzx") ) return NULL;
+    static char out[512]; char what[3][128] = {""}; // title, brand, year
+    byte buf[4096] = {0}; int len = 0;
+    FILE *fp = fopen8(filename, "rb"); if( !fp ) return NULL;
+    len = fread(buf, 1, sizeof(buf) - 1, fp), fclose(fp);
+
+    if( len > 13 && !memcmp(buf, "ZXTape!\x1a", 8) ) {
+        int at = 10; while( at < len - 2 && buf[at] == 0x30 ) at += 2 + buf[at+1]; // skip descriptions
+        if( at < len - 4 && buf[at] == 0x32 ) for( int i = at + 4, n = buf[at+3]; n > 0 && i + 2 <= len && i + 2 + buf[i+1] <= len; --n, i += 2 + buf[i+1] ) {
+            int id = buf[i] == 0 ? 0 : buf[i] == 1 ? 1 : buf[i] == 3 ? 2 : -1;
+            if( id >= 0 ) snprintf(what[id], sizeof(what[id]), "%.*s", (int)strcspn((char*)buf + i + 2, "\r\n") < buf[i+1] ? (int)strcspn((char*)buf + i + 2, "\r\n") : buf[i+1], (char*)buf + i + 2);
+        }
+    }
+    if( len > 10 && !memcmp(buf, "PZXT", 4) ) {
+        int end = 8 + (buf[4] | buf[5] << 8), i = 10; if( end > len ) end = len;
+        snprintf(what[0], sizeof(what[0]), "%s", (char*)buf + i), i += strlen((char*)buf + i) + 1;
+        while( i < end ) {
+            const char *key = (char*)buf + i, *val = key + strlen(key) + 1; if( val >= (char*)buf + end ) break;
+            int id = !strcmpi(key, "Publisher") ? 1 : !strcmpi(key, "Year") ? 2 : -1;
+            if( id >= 0 ) snprintf(what[id], sizeof(what[id]), "%s", val);
+            i = val + strlen(val) + 1 - (char*)buf;
+        }
+    }
+    if( !what[0][0] ) return NULL;
+    for( char *c = what[0]; *c; ++c ) if( strchr("/\\([", *c) ) *c = ' '; // would look like a folder, or like a hint
+    snprintf(out, sizeof(out), "%s (%s)(%s).tzx", what[0], what[2][0] ? what[2] : "-", what[1]);
+    return out;
+}
+
+zxdb zxdb_search(const char *id, int allow_multiple) { // game.tap or #13372
     // search by id. exclude #id[#seq...]
     if( id[0] == '#' ) return zxdb_search_by_name(va("#%d",atoi(id+1)), allow_multiple);
 
     zxdb z = {0};
+
+    const char *entry = strpbrk(id, "*?") ? NULL : zxdb_identify(id);
+    if( !entry && !strpbrk(id, "*?") ) { const char *title = zxdb_tape_title(id); if( title ) entry = zxdb_identify(title); }
+    if( entry ) return zxdb_new(entry);
+    if( !allow_multiple ) return z;
 
     // try full `title:subtitle` form first, else try a short `title` form if available
     // see: FistII:TheLegendContinues does not have a short form in ZXDB (Fist II)

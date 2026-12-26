@@ -16,7 +16,7 @@ struct multiface {
     byte enabled;        // ZX_MULTIFACE && nothing else is using the NMI button. cached at reset (hot path flag)
     byte active;         // 1 if paged in
     byte type;           // 1, 128 or 3
-    byte locked;         // software paging is disabled. always 0 in MF1
+    byte locked;         // software paging is disabled, until button is pressed
     byte busy;           // button was pressed, and menu is still running. ignores further presses
     byte pressed;        // waiting for opcode fetch at 0x0066
     byte page[0x4000];   // ROM + RAM
@@ -52,7 +52,9 @@ void multiface_reset(int hard) {
     multiface.enabled = ZX_MULTIFACE && !disciple_enabled; // disciple has its own NMI menu (snapshots)
     multiface.active = multiface.busy = multiface.pressed = 0;
     multiface.type = ZX >= 210 ? 3 : ZX >= 128 ? 128 : 1;
-    multiface.locked = multiface.type != 1; // unlocked after button is pressed once
+    multiface.locked = 1; // unlocked after button is pressed once: "upon powering up the MULTIFACE is automatically OFF" (MF128 manual). MF3 does the same.
+                          // a real MF1 is always visible unless its switch is off (see fuse's stealth option), but then some loaders find it and fail:
+                          // ie, Cauldron 1+2 (Silverbird). so we do as in MF128, for convenience and not for accuracy
     memcpy(multiface.page, multiface.type == 3 ? rommf3 : multiface.type == 128 ? rommf128 : rommf1, 0x2000);
     if( hard ) memset(multiface.page + 0x2000, 0, 0x2000);
 }

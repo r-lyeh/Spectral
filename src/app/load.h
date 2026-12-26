@@ -14,8 +14,8 @@ int load(const char *filename, int model) { // `model`: explicit model to use, o
             return 1;
         }
     }
-    if( strendi(filename, ".pal") ) {
-        if( pal_load(filename) ) { // .pal
+    if( pal_is_file(filename) ) {
+        if( pal_load(filename) ) {
             palette_use(ZX_PALETTE = countof(ZXPalettes) - 1, 0);
             return 1;
         }

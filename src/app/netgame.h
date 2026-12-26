@@ -3,12 +3,12 @@
 // inputs of both players are merged, as if both were sitting at the same Spectrum: keyboards are a single one, and so are
 // joysticks. so players should use different keys/joysticks, as they would do in 1985.
 
-enum { NETGAME_VERSION = 2, NETGAME_SLOT = 11 }; // quicksave slots
+enum { NETGAME_VERSION = 5, NETGAME_SLOT = 11 }; // quicksave slots
 
 // options that change the behavior of the machine must be the same in both ends. we restore yours when session is over
 #define NETGAME_OPTIONS(X) \
     X(ZX_TURBOROM) X(ZX_KLMODE) X(ZX_ULAPLUS) X(ZX_MOUSE) X(ZX_AUTOPLAY) X(ZX_AUTOSTOP) X(ZX_FLASHLOAD) X(ZX_MULTIFACE) \
-    X(ZX_DISCIPLE) X(ZX_AUTOLOCALE) X(ZX_AUTOLOAD) X(ZX_HAL10H8) X(ZX_TURBOSOUND) X(ZX_AY)
+    X(ZX_DISCIPLE) X(ZX_AUTOLOCALE) X(ZX_AUTOLOAD) X(ZX_HAL10H8) X(ZX_TURBOSOUND) X(ZX_AY) X(ZX_FASTZ80)
 
 enum { NETGAME_PATCHES = 1
     #define X(opt) +1
@@ -93,6 +93,7 @@ static void netgame_set_options(const int *o) { int i = 0;
 }
 
 static uint8_t *netgame_pack(int *len) {
+    RZX_reset(); // replays are only for one
     struct netgame_header h; memset(&h, 0, sizeof(h));
     memcpy(h.magic, "ZXNP", 4), h.version = NETGAME_VERSION, h.quicksave = sizeof(struct quicksave);
 
@@ -126,6 +127,7 @@ static uint8_t *netgame_pack(int *len) {
 enum { NETGAME_WITH_MEDIA = 1, NETGAME_WITHOUT_MEDIA = 2 };
 
 static int netgame_unpack(const uint8_t *data, int len, int answer) { // answer: 0 if we are the guest
+    RZX_reset();
     struct netgame_header h;
     if( len <= (int)sizeof(h) ) return 0;
     memcpy(&h, data, sizeof(h)); h.media_id[sizeof(h.media_id)-1] = 0;

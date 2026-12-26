@@ -77,8 +77,11 @@ struct beam {
     unsigned frames;          // completed frames
     // what are we doing
     byte is_paper, is_contended;
+    byte latch;               // +2A/+3: last byte that ULA read, or that CPU read or wrote in contended memory
     int P;                    // paper tick [0..7]
-    int B;                    // border tick
+    int B;                    // border tick, since segment started
+    byte snow;                // address of next fetch is disturbed by CPU. bit 7: on, bits 0-6: R
+    word snow_page;           // and it comes from this RAM bank
     unsigned Ts;              // T-states since segment started
     int pixels, attribs;      // next VRAM offsets to fetch. <0 if none
     byte fetch[4];            // pixel 0x4000, attrib 0x5800, pixel 0x4001, attrib 0x5801, IDLE, IDLE, IDLE, IDLE ...
@@ -86,52 +89,56 @@ struct beam {
 } beam;
 
 // timing constants:
-// XX(T-states between INT and top-left of first scanline), ADD(extra T-states at end of frame), TOP/BOTTOM(border scanlines)
+// XX(places INT, see below), TOP/BOTTOM(border scanlines)
 //
-// tests used:
-// debugbreak[48/128/Plus3/Pentagon].z80 to test the scanline Y/INT placement
-// megashock[48/128].z80 to test the frame length (69888/70908)
-// bonanzabros.dsk wont work if INT is not placed in scanlineY >= 3
+// if first instruction that may accept the INT starts at T-state 0, then
+//             first pixel   first contended   first byte in floating bus
+// 48:         14336         14335             14338
+// 128,+2:     14362         14361             14364
+// +2A,+3:     14365         14361             14367 (guessed)
+// Pentagon:   17985         none              none
+// these are the "early" timings. machines show them until they are warm, then everything in the screen happens 1 T-state later.
+// first pixel here means that `OUT (254),A` changes the border right there if it starts 8 T-states before, or up to 5 T-states before.
 //
-// games that are sensitive to INT placement:
-// 48: aticatac(game), sidewize(game), parapshock(menu), arkanoid(game),
-// 128: blacklamp128(game) (I is set to 0x4000-0x7fff range for a couple of frames, might be that?)
-// +3: bonanzabros.dsk(menu),
-// ANY: floatspy.tap, overscan.tap,
+// see: http://www.worldofspectrum.org/faq/reference/48kreference.htm and 128kreference.htm. fuse has same numbers.
+// tests used: aquaplane(game), src/tests/timing.c. all of them measure this against CPU, so frames have to be exact as well.
 
-static const struct ula_timing { int TS, XX, ADD, FIRST, TOP, BOTTOM, OFFSET_Y; } ula_timings[3] = {
+static const struct ula_timing { int TS, XX, FIRST, TOP, BOTTOM, OFFSET_Y; } ula_timings[4] = {
     // 48K: see https://wiki.speccy.org/cursos/ensamblador/interrupciones http://www.zxdesign.info/interrupts.shtml
     // 312 scanlines = 16 vsync + 48  upper + 192 paper + 56 bottom
     // each scanline = 48 hsync + 24 border + 128 paper + 24 border = 224 TS/scanline
     // total = (16+48+192+56) * 224 = 312 * (48+24+128+24) = 312 * 224 = 69888 TS
-    // @fixme: ADD should be 0. ADD(3) fixes sidewize. why? ADD(4) fixes borderbreak48. why?
-    { 224, 28, 4, 1, 64, 56, _24 },
+    { 224, 29, 1, 64, 56, _24 },
     // 128K:https://wiki.speccy.org/cursos/ensamblador/interrupciones https://zx-pk.ru/threads/7720-higgins-spectrum-emulator/page4.html
     // 311 scanlines = 15 vsync + 48  upper + 192 paper + 56 bottom
     // each scanline = 48 hsync + 26 border + 128 paper + 26 border = 228 TS/scanline
     // total = (15+48+192+56) * 228 = 311 * (48+26+128+26) = 311 * 228 = 70908 TS
-    // @fixme: ADD should be 0. ADD(2) fixes bonanzabros.dsk. why? ADD(3) crashes borderbreak.
-    // see: megashock128, bonanzabros.dsk, borderbreak128.sna
-    { 228, 27, 2, 1, 63, 56, _24 },
+    { 228, 31, 1, 63, 56, _24 },
     // Pentagon: see https://worldofspectrum.net/rusfaq/index.html
     // 320 scanlines = 16 vsync + 64  upper + 192 paper + 48 bottom
     // each scanline = 32 hsync + 36 border + 128 paper + 28 border = 224 TS/scanline
     // total = (16+64+192+48) * 224 = 320 * (32+36+128+28) = 320 * 224 = 71680 TS
-    // @fixme: ADD here could be maybe 10Ts, according to 48k/128k cases. not sure.
-    { 224, 188, 0, 0, 80, 48-1, _24+8 },
+    // @fixme: fuse places first pixel at 17988, 3 T-states later than here. needs a test in real hardware
+    { 224, 188, 0, 80, 48-1, _24+8 },
+    // +2A/+3: same frame as 128K, 3 T-states later
+    { 228, 28, 1, 63, 56, _24 },
 };
-#define ULA_TIMING (&ula_timings[ ZX_PENTAGON ? 2 : ZX >= 128 ])
+#define ULA_TIMING (&ula_timings[ ZX_PENTAGON ? 2 : ZX >= 210 ? 3 : ZX >= 128 ])
 
 // converts scanline to VRAM offset
 #define SCANLINE(y) \
     ((((((y)%64) & 0x38) >> 3 | (((y)%64) & 0x07) << 3) + ((y)/64) * 64) << 5)
 
+enum { BORDER_TS = 32 }; // T-states of left border that we care about
+
 static void beam_segment(struct beam *b, int TS, int x, int y) {
     b->left = TS;
     b->Ts = 0;
     b->P = 0;
+    b->B = 0;
     b->is_paper = TS == 128;
-    b->is_contended = b->is_paper;
+    b->is_contended = b->is_paper || TS == BORDER_TS; // contention starts a few T-states before paper. see ula_contends()
+    b->snow = 0;
     b->pixels = b->attribs = -1;
     b->texture = b->pix && y >= 0 && y < _192 ? &b->pix[x + y * _256] : NULL;
 
@@ -139,21 +146,21 @@ static void beam_segment(struct beam *b, int TS, int x, int y) {
         y -= ULA_TIMING->OFFSET_Y;
         b->pixels = SCANLINE(y);
         b->attribs = 6144+((y&0xF8)<<2);
-
-        if( ZX_PENTAGON ) b->is_contended = 0; // disable further contention
-        if( ZX_TURBOROM && tape_feeding() ) b->is_contended = 0;
     }
+
+    if( ZX_PENTAGON ) b->is_contended = 0; // disable further contention
+    if( ZX_TURBOROM && b->is_contended && tape_feeding() ) b->is_contended = 0;
 }
 
 static int beam_next(struct beam *b) { // moves to next segment. returns true if a new frame has started
     const struct ula_timing *t = ULA_TIMING;
-    const int BR = 32, FIRST_PAPER = 1 + t->TOP - t->FIRST, LAST_LINE = FIRST_PAPER + 192 + t->BOTTOM;
+    const int FIRST_PAPER = 1 + t->TOP - t->FIRST, LAST_LINE = FIRST_PAPER + 192 + t->BOTTOM;
 
     // next part of same scanline
     if( b->line >= FIRST_PAPER && b->line < FIRST_PAPER + 192 && b->part < 2 ) {
         int y = t->OFFSET_Y + b->line - FIRST_PAPER;
-        if( ++b->part == 1 ) beam_segment(b, 128, BR*2, y);
-        else beam_segment(b, t->TS - 128 - BR, (128+BR)*2, y);
+        if( ++b->part == 1 ) beam_segment(b, 128, BORDER_TS*2, y);
+        else beam_segment(b, t->TS - 128 - BORDER_TS, (128+BORDER_TS)*2, y);
         return 0;
     }
 
@@ -162,10 +169,10 @@ static int beam_next(struct beam *b) { // moves to next segment. returns true if
     if( ++b->line > LAST_LINE ) b->line = 0, b->frames++;
 
     if( b->line == 0 ) return beam_segment(b, t->TS - t->XX, 0, -1), 1;
-    if( b->line == LAST_LINE ) return beam_segment(b, t->XX + t->ADD, 0, -1), 0;
+    if( b->line == LAST_LINE ) return beam_segment(b, t->XX, 0, -1), 0;
 
     int y = t->OFFSET_Y + b->line - FIRST_PAPER;
-    beam_segment(b, b->line >= FIRST_PAPER && b->line < FIRST_PAPER + 192 ? BR : t->TS, 0, y);
+    beam_segment(b, b->line >= FIRST_PAPER && b->line < FIRST_PAPER + 192 ? BORDER_TS : t->TS, 0, y);
     return 0;
 }
 
@@ -180,6 +187,21 @@ static void beam_reset() { // next T-state will be first one of a frame
     floating_bus = NULL;
 }
 
+// snow: ULA does not stop the CPU during refresh cycles. so if I register points to contended memory, both of them drive the
+// memory at same time. there are two cases, given the T-state of ULA cycle (1..8, pixels are read at 3) where T4 of M1 happens:
+// 3: R replaces the lower 7 bits of the address of both pixels and attributes. they may come from another bank as well
+// 5: ULA misses the second pair of bytes, and shows the first pair again
+// +2A, +3 and Pentagon have no snow. see: https://hype.retroscene.org/blog/1089.html (Weiv, TheMartian)
+static void ula_snow(struct beam *b) {
+    int screen = page128 & 8 ? 7 : 5, bank = (bus_addr & 0xC000) == 0xC000 ? page128 & 7 : 5;
+    b->snow = 128 | (bus_addr & 127);
+    b->snow_page = bank & 4 ? screen : screen & 3;
+}
+static int is_contended_addr(word addr);
+int ula_snows(byte i) { // called on every opcode, so be quick
+    return (i & 0x40) && ZX < 210 && !ZX_PENTAGON && beam.is_paper && is_contended_addr(i << 8);
+}
+
 static inline void beam_tick(struct beam *b) { // fetch from VRAM, and draw
     // see: https://sinclair.wiki.zxnet.co.uk/wiki/Floating_bus
     floating_bus = NULL;
@@ -187,16 +209,31 @@ static inline void beam_tick(struct beam *b) { // fetch from VRAM, and draw
         if( b->P < 4 ) {
             byte *v = VRAM, *fetch = b->fetch;
             floating_bus = fetch + b->P;
-            /**/ if(b->P == 3-3) fetch[0] = v[b->pixels++];
-            else if(b->P == 4-3) fetch[1] = v[b->attribs++];
-            else if(b->P == 5-3) fetch[2] = v[b->pixels++];
-            else {               fetch[3] = v[b->attribs++];
+            /**/ if(b->P == 0) {
+                b->snow = 0;
+                if( bus_ctl == BUS_REFRESH ) ula_snow(b);
+                fetch[0] = b->snow ? RAM_BANK(b->snow_page)[(b->pixels & ~127) | (b->snow & 127)] : v[b->pixels];
+                b->pixels++;
+            }
+            else if(b->P == 1) {
+                fetch[1] = b->snow ? RAM_BANK(b->snow_page)[(b->attribs & ~127) | (b->snow & 127)] : v[b->attribs];
+                b->attribs++;
+            }
+            else if(b->P == 2) {
+                b->snow = bus_ctl == BUS_REFRESH; // second pair is lost: first one is shown twice
+                fetch[2] = b->snow ? fetch[0] : v[b->pixels];
+                b->pixels++;
+            }
+            else {
+                fetch[3] = b->snow ? fetch[1] : v[b->attribs];
+                b->attribs++;
                 // Output 16 pixels every 8 cycles
                 if( b->texture )
                     draw_8_pixels( (b->texture += 8) - 8, ZXPalette, b->pix, &b->pix[_255 + _191 * _256], fetch[0], fetch[1]),
                     draw_8_pixels( (b->texture += 8) - 8, ZXPalette, b->pix, &b->pix[_255 + _191 * _256], fetch[2], fetch[3]);
             }
         }
+        if( b->P < 4 ) b->latch = b->fetch[b->P];
         b->P = (b->P+1) & 7;
     } else {
         if( (b->B++/*ticks*/ & 3) == 1 )
@@ -207,7 +244,7 @@ static inline void beam_tick(struct beam *b) { // fetch from VRAM, and draw
     --b->left;
 }
 
-static inline int is_contended_addr(word addr) {
+static int is_contended_addr(word addr) {
     if( (addr & 0xC000) == 0x4000 ) return 1; // equivalent to (addr >= 0x4000 && addr < 0x8000)
     if( (addr & 0xC000) != 0xC000 ) return 0;
     // Contention is also applied if the address is between 0xc000 and 0xffff on a 128K Spectrum with a contended RAM bank paged into that address range. Note: 48K always has bank 0 paged in, which is not contended
@@ -217,30 +254,33 @@ static inline int is_contended_addr(word addr) {
     return !!(bank & (ZX >= 210 ? 4 : 1));
 }
 
-static inline int ula_contends() { // true if CPU clock is stopped during this T-state. border has no contention
+void ula_latch(word addr, byte value) { // called on every memory access, so be quick
+    if( ZX >= 210 && is_contended_addr(addr) ) beam.latch = value;
+}
+
+static inline int bus_contends() { // true if ULA could stop the CPU during this T-state
     // see: https://sinclair.wiki.zxnet.co.uk/wiki/Contended_memory
     // see: https://sinclair.wiki.zxnet.co.uk/wiki/Contended_I/O
     // see: http://www.zxdesign.info/memContRevision.shtml
-    unsigned Ts = beam.Ts & 7;
-    unsigned Ys = ZX > 200 ? Ts != 1 : Ts < 6; // either 1N765432 pattern for +2A/+3 case, or 654321NN pattern for 48/128/+2.
-    if( !Ys ) return 0;
-
-    // this happens on the first tstate (T1) of any instruction fetch, memory read or memory write operation.
-    if( ZX >= 210 ? bus_ctl & BUS_MREQ : bus_ctl || !floating_bus ) {
-        if( bus_ctl & BUS_IORQ )
-        if( (bus_addr & 0x0001) == 0x0000 ) return 1;
-        return is_contended_addr(bus_addr);
-    }
-
-    // I/O operations performed during T3 and T4 cycles.
-    // Same than memory but it adds extra checks: contention of paged-in bank and A0 low bit.
     //
-    // A15-A14 in contended page | A0 Low bit | Contention T3 pattern | Contention T4 pattern
-    //        No                 |      0     |  N                    |  YNNN
-    //        No                 |      1     |  N                    |  NNN
-    //        Yes                |      0     |  YN                   |  YNNN
-    //        Yes                |      1     |  YN                   |  YN, YN, YN
-    return 0;
+    // I/O operations, 16/48/128/+2. N: no contention, C: stops if needed (+2A/+3 do not contend them)
+    //
+    // A15-A14 in contended page | A0 Low bit | T1 T2 T3 T4
+    //        No                 |      0     | N  C  N  N
+    //        No                 |      1     | N  N  N  N
+    //        Yes                |      0     | C  C  N  N
+    //        Yes                |      1     | C  C  C  C
+    if( bus_ctl >= BUS_HOLD ) return 0;
+    if( ZX >= 210 && bus_ctl != BUS_MREQ ) return 0;
+    if( bus_ctl == BUS_IORQ2 && !(bus_addr & 1) ) return 1;
+    return is_contended_addr(bus_addr);
+}
+
+static inline int ula_contends() { // true if CPU clock is stopped during next T-state. border has no contention
+    if( !beam.is_contended ) return 0;
+    int x = (int)beam.Ts + (beam.is_paper ? 2 : 2 - BORDER_TS); // T-states since first pixel of this scanline
+    if( ZX >= 210 ) return x >= -4 && x < 125 && (x & 7) != 5; // 10765432 pattern. see: Timing Test v0.3 in a real +3
+    return x >= -1 && x < 127 && (x & 7) != 5 && (x & 7) != 6; // 65432100 pattern
 }
 
 static void zx_ticks_idle(int n) { // n T-states where nothing can stop the CPU
@@ -258,27 +298,42 @@ static void zx_ticks_idle(int n) { // n T-states where nothing can stop the CPU
     int_counter -= int_counter > 0 ? n : 0;
 }
 
-void zx_ticks(int n) { // same as calling zx_tick() n times, while bus is idle
-    // paper does not stop the CPU if bus is idle, unless address bus still holds a contended address in 16/48/128/+2. see ula_contends()
-    int contends = ZX < 210 && is_contended_addr(bus_addr);
+// fast z80: everything else runs at usual speed, so frames and AY music last the same. beeper sounds are made by cpu, so they are higher.
+// cpu is never stopped by ULA then. tapes, disks and replays need the real speed.
+static int turbo_ticks; // cpu T-states that machine did not notice yet
+int zx_turbo() { // cpu speed: 1, 2 or 4
+    return !ZX_FASTZ80 || mic_on || rzx.mode == RZX_PLAYBACK || disk_idle < 100 ? 1 : 1 << ZX_FASTZ80;
+}
+static int turbo_skip(int n) { // n cpu T-states. returns how many of them belong to the machine
+    int speed = zx_turbo(); if( speed == 1 ) return n;
+    n += turbo_ticks, turbo_ticks = n % speed;
+    if( int_counter > 32 / speed ) int_counter = 32 / speed; // INT lasts the same for the cpu, or it would be served twice
+    bus_ctl = BUS_HOLD;
+    return n / speed;
+}
+
+static void zx_tick_();
+static void zx_ticks_(int n) {
+    int contends = bus_contends();
     while( n > 0 ) {
         int m = beam.left < n ? beam.left : n;
         if( zx_int || (beam.is_contended && contends) ) m = 0;
         if( int_counter > 0 && int_counter <= m ) m = 0; // INT line is about to change
         if( m > 0 ) zx_ticks_idle(m), n -= m;
-        else zx_tick(), --n;
+        else zx_tick_(), --n;
     }
 }
 
-void zx_tick() { // 1 CPU T-state, plus all the T-states that the ULA steals from CPU
-    do {
+static void zx_tick_() { // 1 CPU T-state, plus all the T-states that the ULA steals from CPU before it
+    for( int stopped = 1; stopped; ) {
         if( beam.left <= 0 ) zx_int |= beam_next(&beam);
+        stopped = ula_contends() && bus_contends();
         beam_tick(&beam);
 
         ++ticks;
         ++audio_lag;
         fdc_tick(1);
-    } while( beam.is_contended && ula_contends() );
+    }
 
     tape_ticks += !!mic_on; // tick tape after contention, otherwise turborom will break
 
@@ -287,24 +342,58 @@ void zx_tick() { // 1 CPU T-state, plus all the T-states that the ULA steals fro
 
     if( zx_int ) {
         zx_int = 0;
+        if( rzx.mode == RZX_PLAYBACK ) return; // see rzx_frame()
 
         // request vblank interrupt
         int_line = 1;
-        beam.B = 0;
 
-        // hold the INT pin for 32/36 ticks (or 37 if late timings)
-        // most models start in late_timings, and convert into early_timings as they heat up
-        // however, +2 is always late_timings.
-        int late = 1;
-        int_counter = 32 + (4+late) * (ZX == 128 || ZX == 200 || ZX_PENTAGON);
-
-        RZX_tick();
+        // hold the INT pin for 32/36 ticks
+        int_counter = 32 + 4 * (ZX == 128 || ZX == 200 || ZX_PENTAGON);
     }
+}
+
+void zx_ticks(int n) { // same as calling zx_tick() n times
+    zx_ticks_(ZX_FASTZ80 ? turbo_skip(n) : n);
+}
+void zx_tick() {
+    if( !ZX_FASTZ80 || turbo_skip(1) ) zx_tick_();
 }
 
 #define CLAMP(v, minv, maxv) ((v) < (minv) ? (minv) : (v) > (maxv) ? (maxv) : (v))
 #define REMAP(var, src_min, src_max, dst_min, dst_max) \
     (dst_min + ((CLAMP(var, src_min, src_max) - src_min) / (float)(src_max - src_min)) * (dst_max - dst_min))
+
+static void rzx_frame(rgba *pix) { // same as frame(), but interrupts happen after a number of opcode fetches
+    static int ei_pending = 0;
+    beam_reset();
+    beam.pix = pix;
+    beam_next(&beam);
+    for( ; rzxp.tstates > 0; --rzxp.tstates ) { // recording may start anywhere in a frame
+        if( beam.left <= 0 ) beam_next(&beam);
+        beam_tick(&beam);
+    }
+
+    if( rzxp.tstates < 0 && cpu.iff1 && !ei_pending ) { // snapshots do not start with an INT
+        cpu.data.uint8_array[0] = 0; // forget about any EI
+        int_line = 1, zx_cpu_step(), int_line = 0;
+    }
+
+    for( uint64_t end = cpu_fetches + rzxp.fetches; cpu_fetches < end || zx_cpu_busy(); ) zx_cpu_step();
+
+    for( unsigned now = beam.frames; now == beam.frames && beam.frames < 2; ) { // draw what is left
+        bus_ctl = BUS_IDLE;
+        if( beam.left <= 0 ) { beam_next(&beam); continue; }
+        beam_tick(&beam);
+    }
+    beam.line = 9999, beam.left = 0; // next frame is a new one, whatever comes next
+    zx_int = 0;
+    audio_sync();
+
+    int was_ei = cpu.data.uint8_array[0] == 0xFB;
+    if( rzxp.lost ) RZX_stop(), zx_alert(".rzx playback stopped: it does not match this machine");
+    else if( !rzx_next_frame() ) RZX_stop();
+    ei_pending = rzx.mode == RZX_PLAYBACK && was_ei && rzxp.fetches <= 2;
+}
 
 void frame(int drawmode, int do_sim) { // no render (<0), whole frame (0), scanlines (1)
     // drawmode < 0 (no render), == 0 (frame based), > 0 (scanline based)
@@ -313,15 +402,19 @@ void frame(int drawmode, int do_sim) { // no render (<0), whole frame (0), scanl
     if( !do_sim ) {
         // draw current VRAM only. machine does not advance
         byte *bus = floating_bus;
-        struct beam b = {0}; b.line = 9999; b.B = -1; b.pix = pix;
+        byte ctl = bus_ctl; bus_ctl = BUS_IDLE; // no snow
+        struct beam b = {0}; b.line = 9999; b.pix = pix;
         while( b.frames < 2 ) { if( b.left <= 0 ) beam_next(&b); if( b.frames < 2 ) beam_tick(&b); }
-        floating_bus = bus;
+        floating_bus = bus, bus_ctl = ctl;
         return;
     }
 
     // notify new frame
     frame_new();
 
+    if( rzx.mode == RZX_PLAYBACK ) { rzx_frame(pix); return; }
+
+    turbo_ticks = 0; // so it does not have to be saved
     // run until beam enters next frame. do not stop between a DD/FD prefix and its opcode
     beam.pix = pix;
     if( beam.left <= 0 ) zx_int |= beam_next(&beam);

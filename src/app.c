@@ -9,16 +9,16 @@ int _getch();
 
 /* planned for v2.00
 
-- [ ] irc/lobby (mount server)
-- [ ] <3<3<3 rating system
-- [ ] standalone .ini options
+- [*] irc/lobby (mount server)
+- [x] <3<3<3 rating system
+- [x] standalone .ini options
 - [ ] optimize flashload via better rom traps. current CALL (HL) opcode is just expensive
 - [ ] P128: ay glitches (ddragon.tap) + robocop in P128 (INT sync?)
 - [ ] ps3 gamepad usb (worth?)
-- [ ] multiface
-- [ ] multiplayer
+- [x] multiface
+- [*] multiplayer
 - [ ] 57 Documentation please!
-- [ ] ARM builds (Linux+Win)
+- [x] ARM builds (Linux+Win)
 - [ ] invert tape polarity (if ZX == 200)
 - [ ] pzx: darkstar (PAUSE_REMOVE)
 
@@ -100,7 +100,7 @@ void loggers(int m);
 // key2/3, +2a/+3, fdc, dsk, autotape, gui, KL modes, load "" code, +3 fdc sounds, +3 speedlock, issue 2/3,
 // pentagon, trdos, trdos (boot), translate game menus, 25/30/50/60 hz, game2exe,
 // zxdb, custom tiny zxdb fmt, embedded zxdb, zxdb cache, zxdb download on demand, zxdb gallery
-// ay player, pzx, rzx (wip), redefineable FN keys, mpg recording, mp4 recording, nmi, zx palettes,
+// ay player, pzx, rzx (playback), redefineable FN keys, mpg recording, mp4 recording, nmi, zx palettes,
 // gamepads, gamepad bindings, turbosound (turboAY), autofire, alt z80 rates, media selector,
 // border effects, border overscan, rainbow graphics, multicolor, HAL10H8 bugs, zoom x1..x8,
 // lenslok, resizeable, ultrawide ula, host keyboard, custom shaders, screenmate, tape counter,
@@ -120,9 +120,15 @@ void loggers(int m);
 // [ ] phantom typist to autoload some .dsks: rex, after the war re-imagined
 // [ ] pok: mask menu + undo
 // [ ] zx: multiface1, multiface128/genie128, multiface3
+// [x] zx: multiface: Cauldron 1 (Silverbird) can reset after NMI + "return". not a bug: ROM of the multiface one takes its IM 1 for an IM 2. see AGENTS.md
+// [x] menu: rename "Games" to "Library" in main menu. see: app/menu_pages.h, main menu row + 'GAME' entry in the list of buttons
+// [x] menu: safe triangle. moving the mouse diagonally from a row (ie, Machine) to its panel at right should not select the rows in between.
+//     triangle is mouse + top-left and bottom-left corners of next panel: while mouse moves inside it, keep the row selected.
+//     add a short timeout, so a mouse that stops or goes slowly up/down still selects rows. see: menu_aim() in app/menu_slide.h
+//     refs: imgui's BeginMenuEx(), and "Breaking down Amazon's mega dropdown" https://bjk5.com/post/44698559168/breaking-down-amazons-mega-dropdown
 // [ ] autofps: exolon/alien8 @ 50fps
 // [x] overlay: optimize: clear & redraw only if mouse == mouse_prev
-// [ ] snow: Robocop 3, iLogicAll, Fantasy World Dizzy, Astro Marine Corps, Vectron... https://spectrumcomputing.co.uk/forums/viewtopic.php?p=114970&sid=54c80b833347da3e9f5398d4e9e0a0c5#p114970
+// [*] snow: done, but not checked against these yet: Robocop 3, iLogicAll, Fantasy World Dizzy, Astro Marine Corps, Vectron... https://spectrumcomputing.co.uk/forums/viewtopic.php?p=114970&sid=54c80b833347da3e9f5398d4e9e0a0c5#p114970
 // [ ] coop: ghost mode (single player vs ghost) time-based games: outrun, enduro
 // [ ] disasm: breakpoint on a source code expression with wildcards. ie, break on "HALT\n*\nJ*\n"
 // [ ] beeper: 10khz @dmitryurbanovich4748 "The music sounds harsh only because it was never supposed to be played at such high fidelity. It was expected to be played through low-cost amplifier and a speaker, which can't produce anything above 10kHz. Also, since it is only "full on" and "off", it caused all sorts of subtle distortion in the amplifier, so it actually sounded quite warm and pleasant (in comparison to what we hear in your video)."
@@ -165,6 +171,8 @@ void loggers(int m);
 // [ ] la abadia del crimen > maps
 // [ ] el cartero > Libreria_de_Software_Spectrum_issue_12 > B-4
 // [ ] contention+pzx: lonewolf128k.pzx
+// [ ] rzx: recording. needs a .z80 or .szx writer
+// [ ] pentagon: INT placement. first pixel is at 17985, but fuse has it at 17988. see: ula_timings[]
 // [ ] flashing console window while opening https links (windows, release builds), probably recording too (popen)
 // [ ] load snowhold.tap, somehow I==0x40 can last after reset/app restart
 // [x] dsk sideB : spaceharrier2 and myth cases
@@ -177,8 +185,9 @@ void loggers(int m);
 // [ ] lower bottom megashock/
 // [ ] linux polyfill (does not work yet)
 // [ ] contention: gauntlet3.dsk
-// [ ] floating: arkanoid way too fast, sidewize too slow and/or blinks
-// [ ] floating: floatspy (all models need +1 TS; 128 also needs +2TS because of bonanzadsk)
+// [x] floating: arkanoid way too fast (waited for the beam twice per frame)
+// [x] floating: sidewize too slow and/or blinks (it matched in wrong lines, and missed frames). fixed by the new beam timings
+// [x] floating: floatspy. self test is ok (48, 128)
 // [ ] dsk/corrupt vram: cesare plus3.dsk, italia90.dsk, alien storm.dsk, gng.dsk (paging bug?)
 // [*] lightgun: billy the kid, rookie #4239, space smugglers
 // [ ] audio: after 3 mins of play, user got white noise (jetpac)
@@ -205,9 +214,16 @@ void loggers(int m);
 // @timings
 // [ ] overscan/border: sentinel (48), defenders of the earth (+3), dark star (hiscore), gyroscope II (?), super wonder boy (pause)
 // [ ] contended mem/multicolor: venom mask3, shock megademo, MDA, action force 2, old tower, hardy
-// [ ] contended IO/border: venom mask3 (border), aquaplane, olympic games, vectron, jaws, platoon (trainer), treasure island 84
+// [x] contended IO/border: aquaplane
+// [ ] contended IO/border: venom mask3 (border), olympic games, vectron, jaws, platoon (trainer), treasure island 84
 // [ ] contended mem: both venom mask3 + exolon main tunes require contended memory; tempo is wrong otherwise
-// [ ] floating: arkanoid (original), cobra (original), sidewize, short circuit, emlyn hughes
+// [x] floating: arkanoid (original), cobra (original), short circuit
+// [x] floating: terra cresta, sidewize
+// [x] floating: not used by crosswize, emlyn hughes, wizball. nothing to check
+// [x] floating: +2A/+3. same table as a real +2A
+// [x] tests: https://github.com/redcode/ZXSpectrum/wiki/Tests. all timing tests match (48/128/+3, early timings)
+//     butler's 48k tests 36 and 37 fail because kempston joystick is plugged: they read port 31
+// [ ] tests: late timings (cold ulas)
 // [ ] detection: borderbreak, overscan demo
 // [ ] multicolor title: puzznic, eliminator, cabal, bad dream
 //
@@ -327,7 +343,7 @@ void loggers(int m);
 // [ ] XL1 (Compilation)
 #endif
 
-#define SPECTRAL "v2.00"
+#define SPECTRAL "v2.01"
 
 #ifndef DEV
 #if NDEBUG >= 2
@@ -456,7 +472,7 @@ extern struct Tigr* app;
 #include "gallery/zx_db.h"
 #include "app/app.h"
 
-window *app, *canvas, *ui, *dbg, *dialog;
+window *app, *screen, *canvas, *ui, *dbg, *dialog; // see: backend/sys_window.h. `canvas` is what the machine draws
 
 //#include "res/maps/maps.h" // extra gamemap infos from pavero's site
 
@@ -492,32 +508,36 @@ const char ** keyicons() {
 }
 
 
-enum {
-    SLOT_PNG,
-    SLOT_MP4,
-    SLOT_EXE,
-};
-
-uint16_t file_counter(unsigned slot) {
-    static uint16_t counter[16] = {0}; ++counter[slot %= 16];
-    return counter[slot++] - 1;
+const char *shot_name(const char *title, const char *ext, const char *ext2) { // first free name for a picture or video, no extension. do not free()
+    static char name[MAX_PATH]; char clean[128], dir[MAX_PATH - 160] = "";
+    snprintf(clean, sizeof(clean), "%s", title);
+    for( char *c = clean; *c; ++c ) if( strchr("<>:\"/\\|?*", *c) || (byte)*c < 32 ) *c = '-'; // not valid in filenames
+    if( exe_path[0] ) { // macos bundle. working folder is a hidden one in there
+        const char *user = SDL_GetUserFolder(strcmp(ext, "mp4") ? SDL_FOLDER_PICTURES : SDL_FOLDER_VIDEOS);
+        if( user && strlen(user) < sizeof(dir) ) strcpy(dir, user);
+    }
+    for( int i = 0; i < 0x10000; ++i ) { // names used by other sessions are never overwritten
+        snprintf(name, sizeof(name), "%s%s-%04x", dir, clean, i);
+        if( !is_file(va("%s.%s", name, ext)) && !is_file(va("%s.%s", name, ext2)) ) break;
+    }
+    return name;
 }
 
-int screenshot(const char *filename, Tigr *app) {
-    // escape invalid chars in filenames
-    filename = va("%s", filename);
-    for( const char *forbidden = "<>:\"/\\|?*"; *forbidden; ++forbidden ) {
-        char mask[2] = "-";
-        char match[2] = ""; match[0] = *forbidden;
-        replace((char*)filename, match, mask);
-    }
-
-    uint16_t count = file_counter(SLOT_PNG);
-    FILE *png = fopen8(va("%s-%04x.png", filename, count), "wb");
-    int ok1 = tigrSaveImageFile(png, app); if(png) fclose(png);
-    int ok2 = writefile(va("%s-%04x.scr", filename, count), VRAM, 6912);
+int screenshot(const char *title, Tigr *app) {
+    const char *filename = shot_name(title, "png", "scr");
+    FILE *png = fopen8(va("%s.png", filename), "wb");
+    int ok1 = png && tigrSaveImageFile(png, app); if(png) fclose(png);
+    int ok2 = writefile(va("%s.scr", filename), VRAM, 6912);
 
     return ok1 && ok2;
+}
+
+int write_exe(const char *path, const void *blob, int len) {
+    int ok = writefile(path, blob, len);
+#ifndef _WIN32
+    chmod(path, 0755); // or nobody will be able to run it
+#endif
+    return ok;
 }
 
 int save_config() {
@@ -549,22 +569,30 @@ int save_config() {
 
     return !errors;
 }
+void parse_config(char *ini, int strings) { // text gets modified
+    for( char *line = ini, *next; line && *line; line = next ) {
+        next = strchr(line, '\n'); if( next ) *next++ = '\0';
+        line[strcspn(line, "\r")] = '\0'; // file may come from windows
+        char *val = strchr(line, '='); if( !val ) continue;
+        *val++ = '\0';
+        #define INI_LOAD_NUM(opt) if( strcmpi(line, #opt) == 0 ) opt = atoi(val); else
+        INI_OPTIONS_NUM(INI_LOAD_NUM) {}
+        #define INI_LOAD_STR(opt) if( strings && strcmpi(line, #opt) == 0 ) opt = STRDUP(val); else
+        INI_OPTIONS_STR(INI_LOAD_STR) {}
+    }
+}
+void player_config(char *ini) { // options of a standalone game. those that make no sense in there are skipped
+    int model = ZX;
+    parse_config(ini, 0);
+    ZX = model; // game decides
+    ZX_MUTE = ZX_LENSLOK = ZX_FPSCOUNTER = ZX_SHADED = ZX_LOBBY = 0;
+    ZX_AUTOLOAD = 1;
+    if( ZX_PALETTE < 0 || ZX_PALETTE >= ZX_PALETTE_EXTERNAL ) ZX_PALETTE = ZX_PALETTE_PLAYER; // custom one is in another file
+}
 int load_config() {
     int errors = 0;
-    if( !ZX_PLAYER ) for( FILE *fp = fopen(".Spectral/Spectral.ini", "rt"); fp; fclose(fp), fp = 0 ) {
-        while( !feof(fp) ) {
-        int tmp = 0; char buf[128] = {0}; errors += fscanf(fp, "%[^=]=%d\n", buf, &tmp) != 2;
-        #define INI_LOAD_NUM(opt) if( strcmpi(buf, #opt) == 0 ) opt = tmp; else 
-        INI_OPTIONS_NUM(INI_LOAD_NUM) {}
-        }
-        rewind(fp);
-        while( !feof(fp) ) {
-        char key[128] = {0},val[128] = {0}; errors += !(fscanf(fp, " %127[^=]=%127[^\n]\n", key, val) >= 1);
-        #define INI_LOAD_STR(opt) if( strcmpi(key, #opt) == 0 ) opt = STRDUP(val); else 
-        INI_OPTIONS_STR(INI_LOAD_STR) {}
-        }
-        extern int cmdkey;
-        extern const char* cmdarg;
+    if( !ZX_PLAYER ) for( char *ini = readfile(".Spectral/Spectral.ini", NULL); ini; free(ini), ini = 0 ) {
+        parse_config(ini, 1);
         ZX_PENTAGON = ZX & 1; ZX &= ~1;
     }
     if( !ZX_PLAYER ) {
@@ -588,6 +616,9 @@ int load_config() {
     }
     {
         // convert relative to absolute paths
+        if( exe_dir[0] && ZX_FOLDER && ZX_FOLDER[0] && !is_folder(ZX_FOLDER) ) { // macos: was relative to the bundle, in older versions
+            const char *old = va("%s/%s", exe_dir, ZX_FOLDER); if( is_folder(old) ) ZX_FOLDER = strdup(old); // @leak
+        }
         if(ZX_FOLDER && ZX_FOLDER[0])                       ZX_FOLDER = strdup(abspath(ZX_FOLDER)); // @leak
         if(ZX_MEDIA  && ZX_MEDIA[0] && ZX_MEDIA[0] != '#' ) ZX_MEDIA  = strdup(abspath(ZX_MEDIA)); // @leak
         //if(ZX_SHADER && ZX_SHADER[0]) ZX_SHADER = strdup(abspath(ZX_SHADER)); // @leak
@@ -603,14 +634,7 @@ int load_config() {
 
 static float dt;     // seconds taken by last frame
 static double timer; // seconds that tape has been playing
-int desktop_w, desktop_h;
 int app_recreate(int gl);
-int app_wouldfit(int zoom) { // given some zoom level, check whether an upcoming window would fit desktop size
-    if(zoom>4) zoom=8;
-    return 1; // unlock all zoom levels unconditionally
-    float scale = 0.90; // 0.90 to allow for some boundary clipping
-    return (zoom * _256 * scale) <= desktop_w && (zoom * _192 * scale) <= desktop_h;
-}
 void app_reicon() { // use icon from external file, if any
     window_replace_icons(va("%.*s.ico", (int)strlen(__argv[0])-4*!!strendi(__argv[0], ".exe"), __argv[0]));
 }
@@ -618,13 +642,12 @@ int app_resize() {
     if(ui) tigrFree(ui);            ui = tigrBitmap(_320, _240);
     if(dbg) tigrFree(dbg);          dbg = tigrBitmap(_320, _240);
     if(dialog) tigrFree(dialog);    dialog = tigrBitmap(_320, _240);
-    tigrClear(app, tigrRGB(0,0,0));
     return 1;
 }
 void app_apply_shader() {
     if( ZX_SHADED ) ZX_SHADED = shader || is_file(".Spectral/Spectral.fx");
     if( ZX_SHADED && !shader ) ZX_SHADED = load_shader(".Spectral/Spectral.fx");
-    int fx = ZX_SHADED ? VIDEO_FX_USER : ZX_CRT == 2 ? VIDEO_FX_PALTV : ZX_CRT ? VIDEO_FX_CRT : VIDEO_FX_PLAIN;
+    int fx = ZX_SHADED ? VIDEO_FX_USER : ZX_CRT >= 2 ? VIDEO_FX_PALTV : ZX_CRT ? VIDEO_FX_CRT : VIDEO_FX_PLAIN;
 
     // user shaders need an OpenGL window
     if( video_needs(fx) == VIDEO_GL && video.api != VIDEO_GL ) app_recreate(1);
@@ -637,7 +660,7 @@ void app_apply_shader() {
     }
 }
 int tv_mode() { // 0:off, 1:crt, 2:rf, 3:rf+crt, 4:external shader, 5:pal composite
-    return ZX_SHADED ? 4 : ZX_CRT == 2 ? 5 : ZX_RF << 1 | ZX_CRT;
+    return ZX_SHADED ? 4 : ZX_CRT >= 2 ? 5 : !!ZX_RF << 1 | ZX_CRT;
 }
 void tv_setmode(int mode) {
     ZX_SHADED = mode == 4;
@@ -662,30 +685,25 @@ int app_recreate(int gl) { // same window, different video driver
     int x, y, fs = window_fullscreen(), placed = SDL_GetWindowPosition(os.win, &x, &y);
     char *title = strdup(window_title(NULL));
     window_destroy(app);
-    app = window_create(_256, _192, title, fs, ZX_ZOOM, gl);
+    app = window_create(title, fs, gl);
     if( !app ) die("cannot create app window");
     if( placed && !fs ) SDL_SetWindowPosition(os.win, x, y);
     free(title);
     app_reicon();
     return app_resize();
 }
-int app_create(const char *title, int fs, int zoom) {
-    if(zoom>4) zoom=8;
-    window_desktop(&desktop_w, &desktop_h);
-    while( !app_wouldfit(zoom) ) zoom--;
-    zoom += !zoom;
+int app_create(const char *title, int fs) {
+    window_picture(_256, _192, 256 + 16*2, 192 + 16*2); // all the paper, and 2 chars of border at least
+    window_zoom(ZX_SCALEUI, ZX_SCALE);
 
-    if( app && (zoom == ZX_ZOOM && fs == ZX_FULLSCREEN) ) {
-        // do nothing
-    } else {
+    if( !app || fs != ZX_FULLSCREEN ) {
         // force change view
         if( app ) window_destroy(app);
-        app = window_create(_256, _192, title, fs, zoom, 0);
+        app = window_create(title, fs, 0);
         if( !app ) return 0;
         app_reicon();
         app_resize();
         app_apply_shader();
-
     }
 
     return !!app;
@@ -811,7 +829,7 @@ const char *commands[] = {
     "\xf\b\b\b\xf\b\b\b",
     "PREV:Find previous tape block",
     "R",
-    " REC:VideoREC\nRecords session to mp4 file (no sound)",
+    " REC:VideoREC\nRecords session to mp4 file (needs ffmpeg to have sound)",
     "🯇",
     " RUN:Toggle Run-Ahead\n0:off, 1:reduced input latency, 2:improved input latency",
     "⭣",
@@ -848,6 +866,10 @@ const char *commands[] = {
     "SAVS:Save and load menu",
     "♬",
     "MUTE:Toggle sound\n0:on, 1:off",
+    "♬",
+    "BEEP:Toggle beeper\n0:off, 1:on",
+    "♬",
+    "FCPU:Toggle faster Z80\n0:3.5MHz, 1:7MHz, 2:14MHz",
 //  "X",
 //  "POKE:",
 };
@@ -1087,6 +1109,7 @@ void titlebar(const char *filename) {
 #include "app/menu_saves.h"
 #include "app/lobby_ui.h"
 #include "app/menu_pages.h"
+#include "app/mcp.h"
 
 void app_on_hearts(unsigned id, int hearts) { // tell community. only while connected to lobby
     if( lobby.state != LOBBY_ON ) return;
@@ -1135,7 +1158,7 @@ int alive = 1;
 
 #if defined _WIN32 && defined NDEBUG && NDEBUG > 0
 int WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nShowCmd) {
-    if(1) {
+    if( !mcp_begin() ) {
         //NOTE: these calls are the closest i'm aware you can get to /SUBSYSTEM:CONSOLE
         //      in a gui program while cleanly handling existing consoles (cmd.exe),
         //      pipes (ninja) and no console (VS/RemedyBG; double-clicking the game).
@@ -1152,6 +1175,7 @@ int WinMain (HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int 
     }
 #else
 int main() {
+    mcp_begin();
 #endif
 
 #ifdef _WIN32 // file dialogs require this
@@ -1167,7 +1191,7 @@ int main() {
 
     // nag
     int nag = ifdef(DEV, 1, 0) || strstri(SPECTRAL, "wip");
-    if( nag )
+    if( nag && !headless )
         if(!getenv("COMPUTERNAME") || strcmpi(getenv("COMPUTERNAME"), "DESKTOP-GPTNFKB"))
             alert("Spectral " SPECTRAL "\nThis is a private beta.");
 
@@ -1207,6 +1231,7 @@ int main() {
 
     // init embedded zxdb (medium priority)
     // also change app behavior to ZX_PLAYER if embedded games are detected.
+    char *player_ini = NULL;
     if( !ZX_PLAYER )
     {
         int embedlen; char *embed;
@@ -1224,6 +1249,7 @@ int main() {
                 continue;
             }
             if( embedlen ) ZX_PLAYER |= 1;
+            if( embedlen > 6 && !memcmp(embed, "ZXINI\n", 6) ) player_ini = STRDUP(embed + 6);
         }
     }
 
@@ -1243,6 +1269,8 @@ int main() {
     }
     #endif
 
+    if( headless ) return mcp_main();
+
     // import config
     if(!ZX_PLAYER)
     load_config();
@@ -1255,9 +1283,14 @@ int main() {
         ZX_PALETTE = ZX_PALETTE_PLAYER; // vivid
         ZX_CONSOLE = 0;
         ZX_ULAPLUS = 0; // no ula+
-        ZX_RF = strstri(__argv[0], "-rf") ? 1 : 0;
-        ZX_CRT = strstri(__argv[0], "-crt") ? 1 : 0;
+        ZX_RF = ZX_CRT = 0;
         ZX_SHADED = 0;
+        // options that user had when the game was made. then, those in a .ini file next to it
+        if( player_ini ) player_config(player_ini);
+        char *ini = readfile(va("%.*s.ini", (int)strlen(__argv[0])-4*!!strendi(__argv[0], ".exe"), __argv[0]), NULL);
+        if( ini ) player_config(ini), free(ini);
+        int rf = !!strstri(__argv[0], "-rf"), crt = !!strstri(__argv[0], "-crt");
+        if( rf || crt ) ZX_RF = rf, ZX_CRT = crt; // name wins
     }
 
     // console and logo
@@ -1271,7 +1304,7 @@ int main() {
     apptitle = va("%s%s", apptitle, DEV ? " DEV" : "");
 
     // main app and bitmap layers
-    if( !app_create(apptitle,ZX_FULLSCREEN,ZX_ZOOM) ) die("cannot create app window");
+    if( !app_create(apptitle,ZX_FULLSCREEN) ) die("cannot create app window");
     canvas = tigrBitmap(_256, _192);
 
     // disable win key
@@ -1296,6 +1329,9 @@ int main() {
             // skip spectral.db.rar
             if(!memcmp(embed + 0000, "Rar!",4))
             if(!memcmp(embed + 0x38, "Spectral.db",11))
+                continue;
+            // skip options
+            if( embedlen > 6 && !memcmp(embed, "ZXINI\n", 6) )
                 continue;
             int hint4 =
                 strstr(__argv[0], "48") ? 48 :
@@ -1330,6 +1366,7 @@ int main() {
             // import state; do not clear medias we just loaded 3 lines ago
             FILE *sav = fopen(".Spectral/Spectral.sav","rb"); if( !sav ) sav = fopen("Spectral.sav","rb"); // older versions left it there
             for( FILE *state = sav; state; fclose(state), state = 0) {
+                RZX_reset(); // media could be a replay. play from where it was
                 if( import_state(state, 0|KEEP_MEDIA) ) import_disciple(state);
             }
 
@@ -1363,7 +1400,8 @@ int main() {
             if( paused > 1 ) {
                 ifdef(win32, Sleep(500), sys_sleep(500));
             } else {
-                for( TPixel *ix = app->pix, *ixend = ix+_320*_240; ix < ixend; ++ix ) {
+                tigrClear(app, tigrRGBA(0,0,0,0));
+                for( TPixel *ix = screen->pix, *ixend = ix+screen->w*screen->h; ix < ixend; ++ix ) {
                     ix->rgba = ( ix->rgba & 0x00f8f8f8 ) >> 3 | 0xff000000;
                 }
                 ui_monospaced = 1;
@@ -1405,7 +1443,7 @@ int main() {
             if( escape || cancel || key_trigger(TK_RETURN) || key_trigger(PADVK_A) || key_trigger(PADVK_B) ) ui_dialog_new(NULL), window_keys_clear();
         }
         else if( menu_pad_listening ) { if( escape ) menu.press = 1, menu_back(); }
-        else if( escape ) { if( browser ) menu_back(); else if( menu_fetch_cancel() ) menu_tell("Cancelled."); else menu_open(PG_ROOT); }
+        else if( escape ) { if( browser ) menu_escape(); else if( menu_fetch_cancel() ) menu_tell("Cancelled."); else menu_open(PG_ROOT); }
 
         // fast forward. "loading" mode is on only while a loader reads the tape, or while bytes come from disk. see: frame_new()
         int fast_forward = ZX_FASTCPU || (ZX_PLAYER ? 0 : key_held(TK_RSHIFT));
@@ -1421,7 +1459,7 @@ int main() {
         int do_sim = browser ? 0 : 1;
         int do_drawmode = 1; // no render (<0), full frame (0), scanlines (1)
         int do_flashbit = media_accelerated ? 0 : 1;
-        int do_runahead = media_accelerated ? 0 : ZX_RUNAHEAD;
+        int do_runahead = media_accelerated || rzx.mode == RZX_PLAYBACK ? 0 : ZX_RUNAHEAD;
 
 #if TESTS
         // be fast. 50% frames not drawn. the other 50% are drawn in the fastest mode
@@ -1519,11 +1557,15 @@ if( together ) {
 
         quickload(10);
 }
+        if( !do_sim ) audio_idle();
 
         // tv look
         if( do_drawmode > 0 ) {
             video_grain(canvas, ZX_GRAIN);
-            video_rf(canvas, ZX_RF, _32,_24, _32+256,_24+192, ZX_FASTCPU ? 2 : 32);
+            int odd = rzx.mode == RZX_PLAYBACK ? rzxp.frames & 1 : !((beam.frames + beam_is_last(&beam)) & 1); // either way is fine: it depends on when a real one was switched on
+            video_pal_signal(ZX >= 128 && !ZX_PENTAGON ? 1 : 2, odd);
+            int after = video_pal_rf(ZX_RF, _32,_24); // PAL needs a clean picture
+            video_rf(canvas, ZX_RF && !after, _32,_24, _32+256,_24+192, ZX_FASTCPU ? 2 : 32);
         }
 
 
@@ -1627,25 +1669,23 @@ if( together ) {
 #endif
 
         // @todo: optimize me
-        tigrClear(app, tigrRGB(0,0,0));
+        if( ui->w != app->w || ui->h != app->h ) app_resize(); // window may have changed
+        tigrClear(app, tigrRGBA(0,0,0,0));
+        tigrClear(screen, tigrRGB(0,0,0));
         int look = menu.looking; // these ones need a good look at the picture
         int dimmed = browser && ((menu.next && look == menu_page()) || (look != PG_PICTURE && look != PG_COLOURS && look != PG_EDITOR && !(lobby_playing_together() && look == PG_ROOT)));
         static float dim = 0; dim = !browser ? 0 : dim * 0.7f + 144 * !!dimmed * 0.3f;
         tigrClear(ui, tigrRGBA(0,0,0,(int)(dim + 0.5f)));
         if( browser ) host_mouse_captured = 0; // mouse belongs to the menu
 
-        // blit zx layer (canvas) to main app
+        // blit zx layer (canvas) to the picture
         {
             // center
-            int x = canvas->w < app->w ? (app->w - canvas->w) / 2 : -(canvas->w - app->w) / 2;
-            int y = canvas->h < app->h ? (app->h - canvas->h) / 2 : -(canvas->h - app->h) / 2;
-            // detect resize change
-            static int prevx = 0, prevy = 0;
-            if( x != prevx || y != prevy )
-                app_resize();
-            prevx = x, prevy = y;
+            int w = screen->w, h = screen->h;
+            int x = canvas->w < w ? (w - canvas->w) / 2 : -(canvas->w - w) / 2;
+            int y = canvas->h < h ? (h - canvas->h) / 2 : -(canvas->h - h) / 2;
             // blit
-            tigrBlit(app, canvas, x,y, 0,0,_256,_192);
+            tigrBlit(screen, canvas, x,y, 0,0,_256,_192);
             // adjust mouse coords for next frame
             mouse_offsets()[0] = -x;
             mouse_offsets()[1] = -y;
@@ -1653,14 +1693,14 @@ if( together ) {
             if( ZX_ULAPLUS >= 2 ) {
                 if( x > 0 )
                 for( int sc = 0; sc < (0+_192); ++sc)
-                    if( (sc+y) >= 0 && (sc+y) < _240 )
-                    memset32(&app->pix[0+(y+sc)*_320], *(rgba*)&canvas->pix[0+sc*_256], x),
-                    memset32(&app->pix[_319-x+(y+sc)*_320], *(rgba*)&canvas->pix[_256-1+sc*_256], x);
+                    if( (sc+y) >= 0 && (sc+y) < h )
+                    memset32(&screen->pix[0+(y+sc)*w], *(rgba*)&canvas->pix[0+sc*_256], x),
+                    memset32(&screen->pix[x+_256+(y+sc)*w], *(rgba*)&canvas->pix[_256-1+sc*_256], w-x-_256);
                 // truncate last line since it is unlikely to be a full width line in any zx model
                 if( y > 0 )
                 for( int sc = _192-1; sc < (0+_192); ++sc)
-                    if( (sc+y) >= 0 && (sc+y) < _240 )
-                    memset32(&app->pix[0+(y+sc)*_320], *(rgba*)&canvas->pix[0+sc*_256], _320);
+                    if( (sc+y) >= 0 && (sc+y) < h )
+                    memset32(&screen->pix[0+(y+sc)*w], *(rgba*)&canvas->pix[0+sc*_256], w);
             }
         }
 
@@ -1762,13 +1802,13 @@ if( together ) {
 
         // running program draws its own pointer: hide ours
         if( host_mouse_captured && !browser && !num_options && mouse().cursor == 1 ) mouse_cursor(0);
-        rec(ZX_PRINTUI ? app : canvas);
+        rec(ZX_PRINTUI && (cmdkey == 'PIC2' || cmdkey == 'REC2' || record_enabled()) ? window_shot() : canvas);
 
         #define LOAD(ZX,file) if(file) do { \
                 if( !load(file,ZX) ) { \
                     if( is_folder(file) ) cmdkey = 'SCAN', cmdarg = file; \
                     else alert(va("cannot open '%s' file\n", file)); \
-                } else if( !strendi(file,".pok") && !strendi(file,".fx") && !strendi(file,".pal") ) titlebar(file), (free(ZX_MEDIA), ZX_MEDIA = strdup(file)), menu_loaded(games_file_title(file)); \
+                } else if( !strendi(file,".pok") && !strendi(file,".fx") && !pal_is_file(file) ) titlebar(file), (free(ZX_MEDIA), ZX_MEDIA = strdup(file)), menu_loaded(games_file_title(file)); \
             } while(0)
 
         // parse drag 'n drops. reload if needed
@@ -1873,10 +1913,10 @@ if( together ) {
                                 ZX_RF = 1;
                                 ZX_CRT = 1;
                                 app_apply_shader();
-                                if( app_create(window_title(NULL), ZX_FULLSCREEN, 2) ) ZX_ZOOM = 2;
-                                if( app_create(window_title(NULL), 0, ZX_ZOOM) ) ZX_FULLSCREEN = 0;
+                                ZX_SCALE = ZX_SCALEUI = 0;
+                                if( app_create(window_title(NULL), 0) ) ZX_FULLSCREEN = 0;
 
-            break; case 'GAME':  menu_toggle(PG_GAMES);
+            break; case 'GAME':  games_.fresh = 1, menu_toggle(PG_GAMES);
             break; case 'FPS':   ZX_FPSCOUNTER ^= 1; // toggle speed counter
             break; case 'MAX':   ZX_FASTCPU ^= 1; // toggle fast-forward cpu
 
@@ -1901,16 +1941,18 @@ if( together ) {
 
             break; case 'FAST':  ZX_FASTTAPE ^= 1;
 
-            break; case  'RF':  ZX_RF  ^= 1; if(cmdarg_) ZX_RF  = (ZX_RF  * (cmdarg_[0] == '^')) ^ atoi(cmdarg_ + !isdigit(cmdarg_[0]));
+            break; case  'RF':  ZX_RF = !ZX_RF; if(cmdarg_) ZX_RF  = (ZX_RF  * (cmdarg_[0] == '^')) ^ atoi(cmdarg_ + !isdigit(cmdarg_[0]));
             break; case 'CRT':  ZX_CRT = !ZX_CRT; if(cmdarg_) ZX_CRT = (ZX_CRT * (cmdarg_[0] == '^')) ^ atoi(cmdarg_ + !isdigit(cmdarg_[0])); ZX_CRT %= 3; ZX_SHADED = 0; app_apply_shader();
             break; case  'TV':  { int mode = (tv_mode() + 1) % 6; if( mode == 4 && !shader ) mode++; if(cmdarg_) mode = atoi(cmdarg_) % 6; tv_setmode(mode); }
             break; case 'SHAD': app_browse_shader();
 
             break; case 'FULL': { int mode = cmdarg_ ? atoi(cmdarg_) : (ZX_FULLSCREEN ^ 1);
-                                if( app_create(window_title(NULL), mode, ZX_ZOOM) ) ZX_FULLSCREEN = mode; }
+                                if( app_create(window_title(NULL), mode) ) ZX_FULLSCREEN = mode; }
 
-            break; case 'ZOOM': { int mode = (ZX_ZOOM + !ZX_ZOOM + 1) % 6; if( !app_wouldfit(mode) ) mode = 1; if( cmdarg_ ) mode = atoi(cmdarg_);
-                                if( app_create(window_title(NULL), ZX_FULLSCREEN, mode) ) ZX_ZOOM = mode + !mode; }
+            break; case 'ZOOM': ZX_SCALE   = cmdarg_ ? atoi(cmdarg_) : (ZX_SCALE + 1) % 9;   window_zoom(ZX_SCALEUI, ZX_SCALE);
+                               if( !cmdarg_ && ZX_SCALE > os.scale_pic ) window_zoom(ZX_SCALEUI, ZX_SCALE = 0); // larger ones do not fit: start again
+            break; case 'ZOMU': ZX_SCALEUI = cmdarg_ ? atoi(cmdarg_) : (ZX_SCALEUI + 1) % 9; window_zoom(ZX_SCALEUI, ZX_SCALE);
+                               if( !cmdarg_ && ZX_SCALEUI > os.scale ) window_zoom(ZX_SCALEUI = 0, ZX_SCALE);
 
             break; case 'SAVE':   save_game();
             break; case 'LOAD':   saves_all = 0, saves_sync(), save_load(0);
@@ -2015,6 +2057,8 @@ if( together ) {
             // cycle many settings
             break; case 'AY':    { const int table[] = { 1,2,0,0 }; ZX_AY = table[ZX_AY]; if(cmdarg_) ZX_AY=atoi(cmdarg_); }
             break; case 'WAVE':  ZX_WAVES ^= 1;                                   if(cmdarg_) ZX_WAVES=atoi(cmdarg_);
+            break; case 'BEEP':  ZX_BEEPER ^= 1;                                  if(cmdarg_) ZX_BEEPER=atoi(cmdarg_);
+            break; case 'FCPU':  ZX_FASTZ80 = (ZX_FASTZ80 + 1) % 3;                if(cmdarg_) ZX_FASTZ80=atoi(cmdarg_) % 3;
             break; case 'MUTE':  ZX_MUTE ^= 1;                                    if(cmdarg_) ZX_MUTE=atoi(cmdarg_);
             break; case 'LENS':  ZX_LENSLOK ^= 1;                                 if(cmdarg_) ZX_LENSLOK=atoi(cmdarg_);
             break; case 'BLUR':  ZX_BLUR = (ZX_BLUR+10)%100;                      if(cmdarg_) ZX_BLUR=atoi(cmdarg_)%100;
@@ -2030,7 +2074,7 @@ if( together ) {
                 if( !game ) ui_alert("<\2Oops!\7\n\nCannot read input file");
 
                 int exelen;
-                unsigned char *exe = readfile(__argv[0], &exelen);
+                unsigned char *exe = readfile(exefile(), &exelen);
                 if( !exe ) ui_alert("<\2Oops!\7\n\nCannot read Spectral executable");
 
                 if( game && gamelen && exe && exelen ) {
@@ -2038,20 +2082,30 @@ if( together ) {
                     char watermark[] = SPECTRAL_EMBED_WATERMARK;
                     watermark[0] -= 32;
 
-                    exe = realloc(exe, exelen + 16 + gamelen); // may @leak
+                    // current options go next. see: player_config()
+                    save_config();
+                    int inilen; char *ini = readfile(".Spectral/Spectral.ini", &inilen);
+
+                    exe = realloc(exe, exelen + 16 + gamelen + 1 + 16 + 6 + inilen); // may @leak
                     if( exe ) {
                         memcpy(exe+exelen, watermark, 16);
                         memcpy(exe+exelen+16, game, gamelen);
+                        if( ini ) { // there is a byte in between files. see: embedded()
+                            unsigned char *at = exe+exelen+16+gamelen;
+                            *at = 0, memcpy(at+1, watermark, 16), memcpy(at+17, "ZXINI\n", 6), memcpy(at+23, ini, inilen);
+                            gamelen += 23 + inilen;
+                        }
                     }
+                    if( ini ) free(ini);
 
                     const char *ext = ifdef(win32, "exe", ifdef(linux, "linux", "mac"));
                     const char *pathexe = va("%s.%s", pathgame, ext);
-                    if( exe && writefile(pathexe, exe, exelen + 16 + gamelen) ) {
+                    if( exe && write_exe(pathexe, exe, exelen + 16 + gamelen) ) {
                         const char *base = basename(pathexe);
                         ui_alert(va("<\4Success\n\n\5%s\7 saved." ifdef(win32, " Place any\n\5%.*s.ico\7 file next to it,\noptionally.", "%.*s"), base, ifdef(win32, strlen(base)-4, 0), ifdef(win32, base, "")));
-                        writefile(va("%s-CRT.%s", pathgame, ext), exe, exelen + 16 + gamelen);
-                        writefile(va("%s-CRT-RF.%s", pathgame, ext), exe, exelen + 16 + gamelen);
-                        writefile(va("%s-RF.%s", pathgame, ext), exe, exelen + 16 + gamelen);
+                        write_exe(va("%s-CRT.%s", pathgame, ext), exe, exelen + 16 + gamelen);
+                        write_exe(va("%s-CRT-RF.%s", pathgame, ext), exe, exelen + 16 + gamelen);
+                        write_exe(va("%s-RF.%s", pathgame, ext), exe, exelen + 16 + gamelen);
                     }
                     else {
                         ui_alert("<\2Oops!\7\n\nCannot create output executable.");
@@ -2063,7 +2117,7 @@ if( together ) {
                 if(game) free(game);
             }}
 
-            break; case 'PALB':  { const char *file = app_loadfile(ZX_FOLDER); if( file && strendi(file, ".pal") ) if( pal_load(file) ) palette_use(ZX_PALETTE = countof(ZXPalettes) - 1, 1), menu_page() == PG_COLOURS ? (void)0 : menu_push(PG_COLOURS); }
+            break; case 'PALB':  { const char *file = app_loadfile(ZX_FOLDER); if( file && pal_is_file(file) ) if( pal_load(file) ) palette_use(ZX_PALETTE = countof(ZXPalettes) - 1, 1), menu_page() == PG_COLOURS ? (void)0 : menu_push(PG_COLOURS); }
             break; case 'PAL':   do ZX_PALETTE = (ZX_PALETTE+1)%countof(ZXPalettes); while(!ZXPalettes[ZX_PALETTE][1]); if(cmdarg_) ZX_PALETTE=atoi(cmdarg_);    palette_use(ZX_PALETTE, 1);
             break; case 'PALP':  ZX_PALETTE_PREVIEW ^= 1;                         if(cmdarg_) ZX_PALETTE_PREVIEW=(ZX_PALETTE_PREVIEW * (cmdarg_[0] == '^')) ^ atoi(cmdarg_ + !isdigit(cmdarg_[0]));
             break; case 'MICE':  ZX_MOUSE = (ZX_MOUSE+1)%3;                       if(cmdarg_) ZX_MOUSE=atoi(cmdarg_);      if(ZX_GUNSTICK) ZX_JOYSTICKS[0] = 0; // cycle mouse/guns
@@ -2261,6 +2315,15 @@ void on_cmd(unsigned key, const char *arg) {
     cmdarg = arg;
 }
 
+static void app_blend(Tigr *src) { // puts a layer on top of app, which has premultiplied alpha
+    TPixel *d = app->pix, *s = src->pix;
+    if( src->w == app->w && src->h == app->h ) for( int i = app->w * app->h; i-- > 0; ++d, ++s ) {
+        if( !s->a ) continue;
+        int a = s->a, b = 255 - a;
+        d->r = (s->r * a + d->r * b) / 255, d->g = (s->g * a + d->g * b) / 255, d->b = (s->b * a + d->b * b) / 255, d->a = a + d->a * b / 255;
+    }
+}
+
 int gui(const char *status) {
     if( DEV ) {
         float x = 0.5, y = 0.5; // 23.5;
@@ -2295,30 +2358,36 @@ int gui(const char *status) {
         }
         if( ZX_LENSLOK && !num_options && !browser ) {
             if( mouse().rb ) ZX_LENSLOK = 0;
-            else lenslok(ui, canvas, mouse_offsets()[0], mouse_offsets()[1] );
+            else lenslok(ui, canvas);
         }
     }
 
     if( record_enabled() && ZXFlashFlag ) ui_print(ui, _320 - 14, 5, ui_colors, "\2" REC_STR "\7" );
 
+    // replays: tell when they are over, since keys do nothing until then
+    static int replaying = 0; int replay = rzx.mode == RZX_PLAYBACK;
+    if( replay && !browser ) ui_print(ui, _320 - 28, 5, ui_colors, PLAY_STR);
+    if( replay != replaying && !browser ) menu.hint_until = 0, menu_tell(replay ? "Replay. Keys do nothing until it ends." : "Replay is over. Your turn!");
+    replaying = replay;
+
     int dialog_click = ui_click; if( num_options ) ui_click = 0; // cancel further ui actions as long as dialog exists
     menu_frame();
 
     if( ZX_DEBUG )
-    tigrBlitAlpha(app, dbg, 0,0, 0,0, _320,_240, 1.0f);
+    app_blend(dbg);
 
     // flush ui
     ui_layer = ui; // window may have been resized
     ui_frame_end();
 
     // draw ui on top
-    tigrBlitAlpha(app, ui, 0,0, 0,0, _320,_240, 1.0f);
+    app_blend(ui);
 
     // render dialog modal on top
     if( num_options ) ui_click = dialog_click;
     if( ui_dialog_render(dialog, mouse().wheel) ) {
         // composite result
-        tigrBlitAlpha(app, dialog, 0,0, 0,0, _320,_240, 1.0f);
+        app_blend(dialog);
     }
 
     // companion screenmate, aka co-op for kids. used to be a test for gamepad bindings
@@ -2393,7 +2462,7 @@ int gui(const char *status) {
             if( dn ) {
                 // duck: consider all colors on ground as transparent and fall down.
                 for( int x = -4; x < 4; ++x) {
-                    bgcolors[x+4] = app->pix[(int)((gx+x)+gy*_320)].rgba;
+                    bgcolors[x+4] = window_pixel(gx+x, gy);
                 }
             }
             else {
@@ -2441,7 +2510,7 @@ int gui(const char *status) {
                 ground = y;
                 if(y>=0)
                 for( int x = -4; x < 4; ++x ) {
-                    unsigned *fg = &app->pix[(int)(gx + x + y * _320)].rgba;
+                    unsigned seen = window_pixel(gx + x, y), *fg = &seen;
 
                     unsigned r1 = *fg;
                     unsigned b1 = (r1 >> 16) & 255;
@@ -2534,11 +2603,15 @@ int rec(Tigr *canvas) {
     }
     // videos
     if( cmdkey == 'REC2' ) {
-        /**/ if( record_enabled() ) record_stop(), play('tape', 0);
-        else switch( record_start(va("%s-%04x.mp4", window_title(NULL), file_counter(SLOT_MP4)), canvas->w, canvas->h, 50) ) {
-                default: alert("Cannot record video");
-                break; case 2: play('tape', 1);
-                break; case 1: alert("FFMPEG" ifdef(win32,".exe","") " not " ifdef(win32,"found","installed") ".\nUsing suboptimal MPEG1 encoder.\n"); play('tape', 1);
+        if( record_enabled() ) record_stop(), play('tape', 0), menu_tell("Video saved.");
+        else {
+            const char *name = shot_name(window_title(NULL), "mp4", "mpg");
+            char *mp4 = STRDUP(va("%s.mp4", name)), *mpg = STRDUP(va("%s.mpg", name));
+            int encoder = record_start(mp4, mpg, canvas->w, canvas->h, 50);
+            free(mp4), free(mpg);
+            if( encoder ) play('tape', 1);
+            // no system dialogs in here: they stay behind a full screen window, and wait for the user
+            menu_tell(encoder == 2 ? "Recording. Do it again to stop." : encoder ? "No ffmpeg: .mpg video, no sound." : "Cannot write a video in this folder.");
         }
     }
     // video

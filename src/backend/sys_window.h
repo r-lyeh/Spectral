@@ -1,7 +1,10 @@
 // main window: bitmap + input + dialogs, on top of SDL3.
 //
-// - `app` is a plain bitmap (see core/canvas.h) that gets resized along with the window: every bitmap pixel is always
-//   drawn as `scale` x `scale` window pixels. so _320,_240 vars may change between frames.
+// - there are two bitmaps (see core/canvas.h), that get resized along with the window. each one has its own zoom:
+//   `app` is the user interface. every pixel is `scale` x `scale` window pixels, so _320,_240 vars may change between frames.
+//   `screen` is the picture behind it, `scale_pic` x `scale_pic`. RF, PAL and user shaders apply only to this one. CRT look goes over both.
+// - zooms are always integers, in real pixels of the monitor (desktop scaling only helps to choose them). see window_layout()
+// - `app` has premultiplied alpha, and has to be cleared in every frame.
 // - window_update() shows the bitmap (see video/video.h), then processes input until next frame.
 // - there is a single window.
 
@@ -28,15 +31,18 @@
 #endif
 
 #define window Tigr
-extern window *app;
+extern window *app, *screen;
 
-window* window_create(int w, int h, const char *title, int fullscreen, int zoom, int gl); // gl: 1 if OpenGL is required
+window* window_create(const char *title, int fullscreen, int gl); // gl: 1 if OpenGL is required
+void    window_picture(int w, int h, int min_w, int min_h); // size of the picture, and size of the part of it that has to be always visible
+void    window_zoom(int ui, int pic); // 0: automatic. resizes the window, if needed
 void    window_destroy(window *);
 void    window_update(void);         // present + input
 int     window_closed(void);         // user wants to quit
 int     window_focused(void);
 int     window_fullscreen(void);
-void    window_desktop(int *w, int *h);
+unsigned window_pixel(int x, int y);
+Tigr*   window_shot(void);
 char*   window_title(const char *title); // sets title if not NULL. returns current one
 char**  window_dropped(void);        // NULL-terminated list of files dropped in this frame, or NULL
 char*   window_clipboard(void);      // must free() after use
@@ -61,8 +67,10 @@ const char* app_selectfolder(const char *title, const char *origin);
 // input state. see sys_keyboard.h and sys_mouse.h
 static struct os {
     SDL_Window *win;
-    int scale;               // window pixels per bitmap pixel
-    int pos[4];              // where bitmap is, in window pixels (left,top,right,bottom)
+    int scale, scale_pic;    // window pixels per bitmap pixel
+    int pos[4], pos_pic[4];  // where bitmaps are, in window pixels (left,top,right,bottom). they may be a bit larger than the window
+    int want, want_pic;      // zooms that user wants. 0: automatic
+    int pic_w, pic_h, pic_min_w, pic_min_h; // see: window_picture()
     int closed;
     char keys[256], prev[256], released[256]; // TK_*
     byte pressed_as[SDL_SCANCODE_COUNT];      // which TK_* did every physical key report
@@ -75,28 +83,68 @@ static struct os {
 
 // ----------------------------------------------------------------------------- impl
 
-static void window_layout() { // fit bitmap to window
+static int window_best_ui(int w, int h, float dpi) { // smallest zoom that can be read with no effort
+    enum { MIN_W = 320, MIN_H = 240 }; // menus need this much
+    int zoom = os.want ? os.want : max(1, (int)(dpi + 0.01f)) * 2; // letters are 8 pixels tall. x2 is fine up to 200%
+    while( zoom > 1 && (w / zoom < MIN_W || h / zoom < MIN_H) ) --zoom;
+    return zoom < 1 ? 1 : zoom;
+}
+static int window_best_pic(int w, int h) { // largest zoom that shows the whole paper, and some border
+    int fits = min(w / os.pic_min_w, h / os.pic_min_h);
+    int zoom = os.want_pic ? min(os.want_pic, max(fits, min(w, h * 4 / 3) / 256)) : fits; // user may prefer to have no border at all
+    return zoom < 1 ? 1 : zoom;
+}
+static void window_place(Tigr *bmp, int zoom, int w, int h, int centered, int pos[4]) { // bitmap has to cover the whole window
+    tigrResize(bmp, (w + zoom - 1) / zoom, (h + zoom - 1) / zoom);
+    pos[0] = centered ? (w - bmp->w * zoom) / 2 : 0;
+    pos[1] = centered ? (h - bmp->h * zoom) / 2 : 0;
+    pos[2] = pos[0] + bmp->w * zoom;
+    pos[3] = pos[1] + bmp->h * zoom;
+}
+static void window_layout() { // fit bitmaps to window
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(os.win, &w, &h);
-    if( w < os.scale || h < os.scale ) return; // minimized
-    tigrResize(app, w / os.scale, h / os.scale);
-    os.pos[0] = (w - app->w * os.scale) / 2;
-    os.pos[1] = (h - app->h * os.scale) / 2;
-    os.pos[2] = os.pos[0] + app->w * os.scale;
-    os.pos[3] = os.pos[1] + app->h * os.scale;
+    if( w < 32 || h < 32 ) return; // minimized
+    float dpi = SDL_GetWindowDisplayScale(os.win); if( dpi <= 0 ) dpi = 1;
+    os.scale = window_best_ui(w, h, dpi);
+    os.scale_pic = window_best_pic(w, h);
+    window_place(app, os.scale, w, h, 0, os.pos);
+    window_place(screen, os.scale_pic, w, h, 1, os.pos_pic);
+}
+static void window_fit() { // largest window that fits in the desktop, unless picture is smaller. borders of the picture may be clipped
+    SDL_DisplayID display = SDL_GetDisplayForWindow(os.win); if( !display ) display = SDL_GetPrimaryDisplay();
+    SDL_Rect desk; // in window coordinates. taskbars are not included
+    if( window_fullscreen() || !SDL_GetDisplayUsableBounds(display, &desk) ) return;
+    float density = SDL_GetWindowPixelDensity(os.win), dpi = SDL_GetDisplayContentScale(display); density += !density;
+    int top = 0, left = 0, bottom = 0, right = 0;
+    if( !SDL_GetWindowBordersSize(os.win, &top, &left, &bottom, &right) || !top ) top = 32 * (dpi / density) + 0.5f, left = right = bottom = 1; // not known yet
+    int room_w = (desk.w - left - right) * density, room_h = (desk.h - top - bottom) * density;
+    int zoom = window_best_pic(room_w, room_h);
+    int w = min(os.pic_w * zoom, room_w) / density, h = min(os.pic_h * zoom, room_h) / density;
+    SDL_SetWindowSize(os.win, w, h);
+    SDL_SetWindowPosition(os.win, desk.x + left + (desk.w - left - right - w) / 2, desk.y + top + (desk.h - top - bottom - h) / 2);
+}
+void window_picture(int w, int h, int min_w, int min_h) {
+    os.pic_w = w, os.pic_h = h, os.pic_min_w = min_w, os.pic_min_h = min_h;
+}
+void window_zoom(int ui, int pic) {
+    int resize = os.want_pic != pic;
+    os.want = ui, os.want_pic = pic;
+    if( os.win && resize ) window_fit(), SDL_SyncWindow(os.win);
+    if( os.win ) window_layout();
 }
 
-window* window_create(int w, int h, const char *title, int fullscreen, int zoom, int gl) {
+window* window_create(const char *title, int fullscreen, int gl) {
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
     SDL_SetHint(SDL_HINT_APP_NAME, "Spectral");
     SDL_SetMainReady();
     if( !SDL_Init(SDL_INIT_VIDEO) ) return NULL;
     SDL_InitSubSystem(SDL_INIT_GAMEPAD); // optional
 
-    // zoom levels are relative to desktop scaling
-    float dpi = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+    struct os old = os;
     memset(&os, 0, sizeof(os));
-    os.scale = zoom * (dpi >= 1.5f ? (int)(dpi + 0.5f) : 1);
+    os.want = old.want, os.want_pic = old.want_pic;
+    os.pic_w = old.pic_w, os.pic_h = old.pic_h, os.pic_min_w = old.pic_min_w, os.pic_min_h = old.pic_min_h;
     os.cursor = 1;
 
     // pick best api available
@@ -104,8 +152,8 @@ window* window_create(int w, int h, const char *title, int fullscreen, int zoom,
     const char *force = getenv("SPECTRAL_VIDEO"); // gpu,gl,soft. for troubleshooting
     if( force ) i = !strcmp(force, "soft") ? 2 : !strcmp(force, "gl") ? 1 : i;
     for( ; i < countof(apis); ++i ) {
-        SDL_WindowFlags flags = video_window_flags(apis[i]) | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | (fullscreen ? SDL_WINDOW_FULLSCREEN : 0);
-        os.win = SDL_CreateWindow(title, w * os.scale, h * os.scale, flags);
+        SDL_WindowFlags flags = video_window_flags(apis[i]) | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY | (fullscreen ? SDL_WINDOW_FULLSCREEN : 0);
+        os.win = SDL_CreateWindow(title, os.pic_w * 2, os.pic_h * 2, flags);
         if( os.win ) {
             if( video_open(os.win, apis[i]) ) break;
             SDL_DestroyWindow(os.win), os.win = NULL;
@@ -113,17 +161,35 @@ window* window_create(int w, int h, const char *title, int fullscreen, int zoom,
     }
     if( !os.win ) return NULL;
 
-    app = tigrBitmap(w, h);
+    app = tigrBitmap(320, 240);
     app->handle = os.win;
+    if( !screen ) screen = tigrBitmap(os.pic_w, os.pic_h);
 
-    SDL_SetWindowMinimumSize(os.win, 32 * os.scale, 32 * os.scale);
-    if( !fullscreen ) SDL_SetWindowPosition(os.win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+    SDL_SetWindowMinimumSize(os.win, 320, 240);
+    window_fit();
     SDL_StartTextInput(os.win);
     SDL_ShowWindow(os.win);
     SDL_RaiseWindow(os.win);
     window_title(title);
     window_layout();
     return app;
+}
+unsigned window_pixel(int x, int y) { // color of a pixel of the user interface, as user sees it: there may be just picture in there
+    TPixel c = tigrGet(app, x, y);
+    if( c.a < 128 ) c = tigrGet(screen, ((x + 0.5f) * os.scale - os.pos_pic[0]) / os.scale_pic, ((y + 0.5f) * os.scale - os.pos_pic[1]) / os.scale_pic);
+    return c.rgba | 0xff000000;
+}
+Tigr* window_shot(void) { // both bitmaps together, and no effects. do not free()
+    static Tigr *shot;
+    int a = os.scale, b = os.scale_pic; while( b ) { int r = a % b; a = b, b = r; } // no need of pixels smaller than this
+    int w = os.pos[2] / a, h = os.pos[3] / a, ui = os.scale / a;
+    if( !shot ) shot = tigrBitmap(w, h); else tigrResize(shot, w, h);
+    for( int y = 0; y < h; ++y ) for( int x = 0; x < w; ++x ) {
+        TPixel top = app->pix[x / ui + y / ui * app->w], c = tigrGet(screen, (x * a - os.pos_pic[0]) / os.scale_pic, (y * a - os.pos_pic[1]) / os.scale_pic);
+        c.r = top.r + c.r * (255 - top.a) / 255, c.g = top.g + c.g * (255 - top.a) / 255, c.b = top.b + c.b * (255 - top.a) / 255, c.a = 255;
+        shot->pix[x + y * w] = c;
+    }
+    return shot;
 }
 void window_destroy(window *win) {
     if( !win ) return;
@@ -140,13 +206,6 @@ int window_focused(void) {
 }
 int window_fullscreen(void) {
     return !!(SDL_GetWindowFlags(os.win) & SDL_WINDOW_FULLSCREEN);
-}
-void window_desktop(int *w, int *h) {
-    *w = *h = 0;
-    SDL_SetMainReady();
-    if( !SDL_Init(SDL_INIT_VIDEO) ) return;
-    const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
-    if( mode ) *w = mode->w * mode->pixel_density, *h = mode->h * mode->pixel_density;
 }
 char* window_title(const char *title) {
     static char copy[128] = {0};
@@ -303,7 +362,9 @@ static void window_event(const SDL_Event *e) {
 
 void mouse_cursor_apply();
 void window_update(void) {
-    video_present(app->pix, app->w, app->h, os.pos, os.params);
+    int i = app->w * app->h; while( i > 0 && !app->pix[i-1].rgba ) --i; // nothing to show, most of the time. a layer costs a lot in slow GPUs
+    video_overlay(i ? app->pix : NULL, app->w, app->h, os.pos[0], os.pos[1], os.pos[2], os.pos[3]);
+    video_present(screen->pix, screen->w, screen->h, os.pos_pic, os.params);
     mouse_cursor_apply();
 
     // input, since last frame
@@ -452,8 +513,11 @@ char* prompt(const char *title, const char *body, const char *defaults ) {
 
 #endif
 
+int headless; // there is nobody to see a window. see: app/mcp.h
+
 int (alert)(const char *title, const char *body) {
     fprintf(stderr, "%s\n", body);
+    if( headless ) return 1;
     return SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, title, body, os.win), 1;
 }
 

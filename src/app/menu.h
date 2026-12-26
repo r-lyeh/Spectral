@@ -68,7 +68,7 @@ extern const char *cmdarg;
 #define IC_REW      REVPLAY_STR "\b\b\b" REVPLAY_STR
 
 enum {
-    PG_NONE, PG_ROOT, PG_GAME, PG_TEXT, PG_IMAGE, PG_CHEATS, PG_TRACKS, PG_GAMES, PG_VERSIONS, PG_SAVES, PG_TAPE, PG_LOADING,
+    PG_NONE, PG_ROOT, PG_GAME, PG_TEXT, PG_IMAGE, PG_CHEATS, PG_TRACKS, PG_GAMES, PG_VERSIONS, PG_REPLAYS, PG_SAVES, PG_TAPE, PG_LOADING,
     PG_MACHINE, PG_PICTURE, PG_COLOURS, PG_EDITOR, PG_SOUND, PG_CONTROLS, PG_PAD, PG_KEYS, PG_KEY, PG_TYPING, PG_MORE, PG_ABOUT,
     PG_LOBBY, PG_PERSON, PG_CODE, PG_FACE, PG_FILTERS, PG_RANKS, PG_CHOOSE, PG_COUNT
 };
@@ -250,6 +250,9 @@ static void menu_back() {
     --menu.depth, menu.told[0] = 0;
 }
 
+static int games_escape(); // see: app/menu_games.h
+static void menu_escape() { if( !games_escape() ) menu_back(); } // ESC key, right button, or B in the gamepad
+
 static void menu_input() { // once per frame
     static int tbl[256], lb, rb, px, py;
     struct mouse m = mouse();
@@ -271,7 +274,7 @@ static void menu_input() { // once per frame
     if( key_held(TK_ALT) ) menu.enter = 0; // ALT+ENTER is full screen
     if( busy || !browser ) menu.up = menu.down = menu.left = menu.right = menu.pgup = menu.pgdn = menu.enter = menu.tab = menu.space = menu.del = menu.home = menu.end = back = 0;
     if( menu.pad_wait && !(gamepad(1) & 0xffff) ) menu.pad_wait = 0;
-    if( back ) menu_back();
+    if( back ) menu_escape();
 }
 
 // ----------------------------------------------------------------------------

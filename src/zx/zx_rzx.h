@@ -1,155 +1,143 @@
-// rzx ------------------------------------------------------------------------
+// rzx: playback of input recordings ------------------------------------------
+//
+// a recording is a snapshot, plus how many opcodes were fetched in each frame and what every IN returned meanwhile.
+// so T-states do not matter: interrupts happen after the given number of fetches, wherever the beam is. see rzx_frame().
+//
+// rules are the ones in SkoolKit's rzxplay.py (Richard Dymond, https://github.com/skoolkid/skoolkit) and fuse's rzx.c:
+// - fetches are counted as R does (so 2 for CB/ED/DD/FD opcodes), but the interrupt response is not counted
+// - an input count of 65535 means "same as previous frame". 0 means that there is none
+// - if a frame ends just after EI, INT is accepted unless next frame is a very short one (it will be accepted after that one)
+// format: https://worldofspectrum.net/RZXformat.html
+//
+// @todo: recording. emu_rzx.h can write the files already, but we need to write .z80 or .szx snapshots first
 
-RZX_EMULINFO rzx_info;
-rzx_u16 rzx_icount;
-rzx_u32 rzx_tstates=555;
-uint64_t rzx_counter;
-int rzx_last_port;
-int rzx_frame;
+static struct {
+    byte *data; int size, next;             // whole file, and offset to next block
+    byte *irb; int irb_len, irb_pos;        // unpacked recording in use
+    unsigned frames;                        // frames left in there
+    int in, in_end;                         // inputs left in this frame: irb[in..in_end)
+    int fetches;                            // opcodes to fetch in this frame
+    int tstates;                            // where the beam is when starting from a snapshot. <0 otherwise
+    int loading, lost;
+} rzxp;
 
-int mount(const char *file, byte *ptr, int len, int use_preloader);
+static unsigned rzx_get32(const byte *p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
 
-rzx_u32 RZX_callback(int msg, void *blob) {
-    RZX_IRBINFO *irb = (RZX_IRBINFO*)blob;
-    RZX_SNAPINFO *snap = (RZX_SNAPINFO*)blob;
+static byte *rzx_unpack(const byte *src, int len, int packed, int *outlen) { // zlib or raw. to be freed
+    int cap = packed ? 1 << 16 : len, used = 0;
+    byte *out = malloc(cap + 1);
+    if( !packed ) return memcpy(out, src, len), *outlen = len, out;
 
-    /**/ if( msg == RZXMSG_CREATOR ) {
-
+    mz_stream z = {0};
+    if( mz_inflateInit(&z) != MZ_OK ) return free(out), NULL;
+    z.next_in = (void*)src, z.avail_in = len;
+    for( int rc = MZ_OK; rc == MZ_OK; ) {
+        if( used == cap ) out = realloc(out, (cap *= 2) + 1);
+        z.next_out = out + used, z.avail_out = cap - used;
+        rc = mz_inflate(&z, MZ_NO_FLUSH);
+        int now = cap - (int)z.avail_out;
+        if( now == used && !z.avail_in ) break; // truncated file
+        used = now;
     }
-    else if( msg == RZXMSG_LOADSNAP ) {
-        printf("> LOADSNAP: '%s' (%i bytes) %s %s\n",
-            snap->filename,
-            (int)snap->length,
-            snap->options & RZX_EXTERNAL ? "#external" : "#embedded",
-            snap->options & RZX_COMPRESSED ? "#compressed" : "#uncompressed");
+    mz_inflateEnd(&z);
+    return *outlen = used, out;
+}
 
-        int len;
-        char *data = readfile(snap->filename, &len);
-        mount(snap->filename, data, len, 0);
-        free(data);
+static byte *rzx_snapshot(const byte *file, int size, int at, int *len) { // block at given offset, if it is an embedded snapshot
+    if( at + 17 > size || file[at] != 0x30 ) return NULL;
+    unsigned blk = rzx_get32(file + at + 1), flags = rzx_get32(file + at + 5);
+    if( blk < 17 || blk > (unsigned)(size - at) || (flags & 1) ) return NULL; // external snapshots are not supported
+    return rzx_unpack(file + at + 17, blk - 17, flags & 2, len);
+}
+
+int guess_v1(const byte *ptr, int size);
+int rzx_guess(const byte *file, int size) { // model of first snapshot
+    for( int at = 10; at + 5 <= size; ) {
+        int len, model = 0; byte *snap = rzx_snapshot(file, size, at, &len);
+        if( snap ) return model = guess_v1(snap, len), free(snap), model ? model : 48;
+        unsigned blk = rzx_get32(file + at + 1);
+        if( blk < 5 || blk > (unsigned)(size - at) ) break;
+        at += blk;
     }
-    else if( msg == RZXMSG_IRBNOTIFY ) {
-        rzx_counter = cpu_fetches;
+    return 0;
+}
 
-        int frm = irb->framecount;
-        int tst = irb->tstates;
-        int opt = irb->options;
+static int rzx_next_block() { // loads snapshots, until a recording is found. returns 0 if there are no more
+    int fresh = 0;
+    while( rzxp.next + 5 <= rzxp.size ) {
+        const byte *b = rzxp.data + rzxp.next;
+        unsigned blk = rzx_get32(b + 1);
+        if( blk < 5 || blk > (unsigned)(rzxp.size - rzxp.next) ) return 0;
 
-        if( rzx.mode == RZX_PLAYBACK ) {
-            // fetch the IRB info if needed
-            rzx_tstates = irb->tstates;
-            printf("> IRB notify: frames=%i tstates=%i %s\n", (int)frm, (int)rzx_tstates,
-                irb->options & RZX_COMPRESSED ? "#compressed" : "#uncompressed");
+        if( b[0] == 0x30 ) {
+            int len, ok = 0; byte *snap = rzx_snapshot(rzxp.data, rzxp.size, rzxp.next, &len);
+            if( snap ) {
+                rzxp.loading = 1; // loaders may reset the machine. do not stop playback then
+                ok = !memcmp(snap, "ZXST", 4) ? szx_load(snap, len) : sna_load(snap, len) || z80_load(snap, len);
+                rzxp.loading = 0;
+                free(snap);
+            }
+            if( !ok ) return 0;
+            fresh = 1;
         }
-        else if( rzx.mode == RZX_RECORD ) {
-            // fill in the relevant info, i.e. tstates, options
-            irb->tstates = rzx_tstates;
-            irb->options = 0;
-            #ifdef RZX_USE_COMPRESSION
-            irb->options |= RZX_COMPRESSED;
-            #endif
-            printf("> IRB notify: tstates=%i %s\n", (int)rzx_tstates,
-                irb->options & RZX_COMPRESSED ? "#compressed" : "#uncompressed");
-        }
-    } else {
-        printf("> MSG #%02X\n", msg);
-        return RZX_INVALID;
-    }
+        rzxp.next += blk;
 
-    return RZX_OK;
+        if( b[0] == 0x80 && blk >= 18 ) {
+            free(rzxp.irb);
+            rzxp.irb = rzx_unpack(b + 18, blk - 18, b[14] & 2, &rzxp.irb_len);
+            rzxp.irb_pos = rzxp.in = rzxp.in_end = 0;
+            rzxp.frames = rzx_get32(b + 5);
+            rzxp.tstates = fresh ? rzx_get32(b + 10) & 0xFFFFF : -1; // machine keeps running if there was no snapshot
+            if( rzxp.irb && rzxp.frames ) return 1;
+        }
+    }
+    return 0;
+}
+
+static int rzx_next_frame() { // returns 0 at end of recording
+    static int first, last; // inputs of previous frame
+    for( rzxp.tstates = -1;; ) {
+        if( !rzxp.frames ) { if( !rzx_next_block() ) return 0; first = last = 0; }
+        const byte *f = rzxp.irb + rzxp.irb_pos;
+        if( rzxp.irb_pos + 4 > rzxp.irb_len ) { rzxp.frames = 0; continue; }
+        --rzxp.frames;
+
+        int inputs = f[2] | f[3] << 8;
+        rzxp.fetches = f[0] | f[1] << 8;
+        rzxp.irb_pos += 4;
+        if( inputs != 65535 ) {
+            first = rzxp.irb_pos, last = first + inputs;
+            if( last > rzxp.irb_len ) last = rzxp.irb_len;
+            rzxp.irb_pos = last;
+        }
+        rzxp.in = first, rzxp.in_end = last;
+        if( rzxp.fetches ) return 1;
+    }
+}
+
+int rzx_input() { // next recorded input. <0 if recording does not match what we are running
+    if( rzxp.in < rzxp.in_end ) return rzxp.irb[rzxp.in++];
+    return rzxp.lost = 1, -1;
 }
 
 bool RZX_stop() {
-    // if recording or playback,
-    // Closes the RZX file. Must be called when the recording is finished. It is called automatically at the end of playback.
-    if( rzx.mode ) {
-        rzx_close();
-    }
-    rzx_frame = 0;
-    rzx_counter = 0;
-    rzx_last_port = 0;
+    if( rzxp.loading ) return 0;
+    free(rzxp.data), free(rzxp.irb);
+    memset(&rzxp, 0, sizeof(rzxp));
+    rzx.mode = RZX_IDLE;
     return 1;
 }
 void RZX_reset() {
     RZX_stop();
 }
-bool RZX_play(const char *filename, int rec) {
-    memset(&rzx_info, 0, sizeof(RZX_EMULINFO));
-    strcpy(rzx_info.name, "Spectral");
-    rzx_info.ver_major = atoi(zx_host.version+1); // "v1.02"
-    rzx_info.ver_minor = atoi(zx_host.version+3);
-    if( rzx_init(&rzx_info, RZX_callback) != RZX_OK )
-        return 0;
-
-    RZX_reset();
-
-    if( rec ) {
-        if( rzx_record(filename) != RZX_OK )
-            return zx_alert("Unable to start recording"), 0;
-        // Store a snapshot into the RZX.
-        // @todo: z80_save(".Spectral/$$z80");
-        if( rzx_add_snapshot(".Spectral/$$rzx", RZX_COMPRESSED) != RZX_OK )
-            return zx_alert("Unable to insert snapshot"), 0;
-        unlink(".Spectral/$$rzx");
-        return 1;
-    }
-    else {
-        if( rzx_playback(filename) != RZX_OK )
-            return zx_alert("Unable to start playback"), 0;
-        return 1;
-    }
-
-    return 0;
-}
+void rom_restore();
 bool RZX_load(const void *ptr, int len) {
-    if( memcmp(ptr, "RZX!", 4) ) return 0;
+    if( len < 10 || memcmp(ptr, "RZX!", 4) ) return 0;
 
-    bool ok = 0;
-    for( FILE *fp = fopen(".Spectral/Spectral.rzx", "wb"); fp; fclose(fp), fp = 0) {
-        ok = fwrite(ptr, len, 1, fp);
-    }
-    ok = ok && RZX_play(".Spectral/Spectral.rzx", 0);
-    return unlink(".Spectral/Spectral.rzx"), ok;
-}
-
-void RZX_tick() {
-
-    if( rzx.mode == RZX_IDLE ) {
-        return;
-    }
-
-    if( rzx.mode == RZX_PLAYBACK ) {
-        rzx_icount = rzx_counter - cpu_fetches;
-        rzx_counter = cpu_fetches;
-    }
-
-    if( rzx.mode == RZX_RECORD ) {
-        printf("frame %04i: rzx_icount=%05i(%04X)\n", rzx_frame, rzx_icount, rzx_icount);
-
-        // In recording mode, it writes the current frame (which is icount instructions long)
-        // to the RZX file and it is called when an interrupt occurs (or it would occur, if
-        // maskable interrupts are disabled).
-        rzx_update(&rzx_icount);
-    }
-    if( rzx.mode == RZX_PLAYBACK ) {
-        // In playback mode, this function is called to start a new frame (the new icount is supplied)
-        int err = rzx_update(&rzx_icount);
-        if( err != RZX_OK ) {
-            const char *errors[] = {
-            "RZX_OK", // 0
-            "RZX_NOTFOUND", // -1
-            "RZX_INVALID", // -2
-            "RZX_FINISHED", // -3
-            "RZX_UNSUPPORTED", // -4
-            "RZX_NOMEMORY", // -5
-            "RZX_SYNCLOST", // -6
-            };
-            zx_alert(va("rzx playback err: %d", err, errors[-err]));
-            return;
-        }
-
-        printf("frame %04i: rzx_icount=%05i(%04X)\n", rzx_frame, rzx_icount, rzx_icount);
-    }
-
-    rzx_frame++;
+    RZX_stop();
+    rom_restore(); // original ROM is needed: patches take a different number of fetches. see also: rom_patch_turbo(), rom_patch_klmode()
+    rzxp.data = memcpy(malloc(len), ptr, len), rzxp.size = len, rzxp.next = 10;
+    if( !rzx_next_frame() ) return RZX_stop(), zx_alert("Unable to start playback"), 0;
+    rzx.mode = RZX_PLAYBACK;
+    return 1;
 }

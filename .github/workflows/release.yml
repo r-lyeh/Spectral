@@ -54,7 +54,7 @@ jobs:
           sudo apt-get install -y build-essential libgtk-3-dev
       - name: Build Ubuntu
         run: |
-          sh MAKE.bat
+          sh Make.bat
 #          strip --strip-all SpectralNoZXDB.linux # this is required for next polyfill step
 #      - name: Patch glibc for backwards compatibility
 #        uses: lmangani/polyfill-glibc-action@main
@@ -84,7 +84,7 @@ jobs:
     steps:
       - uses: actions/checkout@v3
       - name: Build macOS
-        run: sh MAKE.bat
+        run: sh Make.bat
       - name: Upload macOS Artifact
         uses: actions/upload-release-asset@v1
         env:
@@ -113,7 +113,7 @@ jobs:
     steps:
       - uses: actions/checkout@v3
       - name: Build macOS
-        run: sh MAKE.bat
+        run: sh Make.bat
       - name: Upload macOS Artifact
         uses: actions/upload-release-asset@v1
         env:
@@ -145,10 +145,10 @@ jobs:
       # static SDL3 is built from sources first. it is never cached in here: whatever gets signed comes from sources only
       - name: Build Windows
         shell: cmd
-        run: MAKE.bat
+        run: Make.bat
       - name: Check that no dlls are needed
         shell: cmd
-        run: MAKE.bat deps
+        run: Make.bat deps
 
       # required for the artifact to be available on the GitHub server
       - name: upload-unsigned-artifact
@@ -176,10 +176,10 @@ jobs:
 
       - name: Concat ZXDB
         run: |
-          ./MAKE.bat cmd copy /b/y Spectral.exe               spectral-unsigned-main.exe
-          ./MAKE.bat cmd copy /b/y Spectral.exe+src\res\embed spectral-unsigned-player.exe
-          ./MAKE.bat cmd copy /b/y signed\*.exe               spectral-signed-main.exe
-          ./MAKE.bat cmd copy /b/y signed\*.exe+src\res\embed spectral-signed-player.exe
+          ./Make.bat cmd copy /b/y Spectral.exe               spectral-unsigned-main.exe
+          ./Make.bat cmd copy /b/y Spectral.exe+src\res\embed spectral-unsigned-player.exe
+          ./Make.bat cmd copy /b/y signed\*.exe               spectral-signed-main.exe
+          ./Make.bat cmd copy /b/y signed\*.exe+src\res\embed spectral-signed-player.exe
 
       # Upload the signed artifact (2)
       - name: Upload Signed Windows Artifact

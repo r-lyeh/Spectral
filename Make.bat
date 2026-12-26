@@ -108,7 +108,7 @@ if "%1"=="" (
 )
 
 if "%1"=="-h" (
-    echo make [asan^|dev^|opt^|rel^|suite^|server] [compiler-flags]
+    echo make [asan^|dev^|opt^|rel^|suite^|server^|mcpb] [compiler-flags]
     exit /b
 )
 
@@ -128,6 +128,19 @@ if "%1"=="server" (
     rem community server (chat, rankings). see src\net\server.c
     cl /nologo src\net\server.c /O2 /MT /Fespectral-server.exe
     exit /b
+)
+
+if "%1"=="mcpb" (
+    rem Spectral.mcpb is an extension for Claude desktop: Settings ^> Extensions, and drag it there. see src\app\mcp.h
+    if not exist Spectral.exe call make rel || goto error
+    if not exist .mcpb\server mkdir .mcpb\server
+    copy /y Spectral.exe .mcpb\server > nul || goto error
+    copy /y src\res\mcp\manifest.json .mcpb > nul || goto error
+    copy /y src\res\img\noto_1f47b.png .mcpb\icon.png > nul || goto error
+    tar -a -c -f Spectral.zip -C .mcpb manifest.json icon.png server || goto error
+    move /y Spectral.zip Spectral.mcpb > nul || goto error
+    echo Spectral.mcpb is ready
+    exit /b 0
 )
 
 if "%1"=="deps" (
@@ -311,7 +324,7 @@ ping -n 2 -w 1500 localhost > nul && rem wait 1s between 2 consecutive pings, so
 where /q rcedit-x64 || curl -LO https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe
 where /q rcedit-x64 && ^
 rcedit-x64 "Spectral.exe" --set-file-version "!year!.!month!.!today!.!today!!month!" && ^
-rcedit-x64 "Spectral.exe" --set-product-version "2.00" && ^
+rcedit-x64 "Spectral.exe" --set-product-version "2.01" && ^
 rcedit-x64 "Spectral.exe" --set-icon src\res\img\noto_1f47b.ico || goto error
 
 if "%__DOTNET_PREFERRED_BITNESS%"=="32" (

@@ -113,7 +113,15 @@ static void draw_tape_counter() {
     if( held || released ) tape_counter = voc_pos + (roll > 0 ? roll : 0) * _1e3;
     if( roll <= 0 ) released = 0;
 
-    double counter = fmod((voc_pos - tape_counter) / _1e3, 1000);
+    // pauses are a single step in the tape, but motor is still running
+    static double pause; static int last; static uint64_t when;
+    double secs = (time_ns() - when) / 1e9; when = time_ns();
+    if( voc_pos < last - 3 * _1e3 || !voc_pos ) pause = 0; else // rewound
+        if( voc_pos < last ) pause += (last - voc_pos) / _1e3; else // tape goes back a bit when it stops. see: tape_mark if( voc_pos == last && tape_playing() && secs < 0.2 ) pause += secs;
+    if( held || released ) pause = 0;
+    last = voc_pos;
+
+    double counter = fmod((voc_pos - tape_counter) / _1e3 + pause, 1000);
     if( counter < 0 ) counter += 1000;
 
     // print each digit separately in two rows, with vertical scroll. a digit moves only while all the ones at its right go from 9 to 0

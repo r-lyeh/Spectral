@@ -154,6 +154,21 @@ static int menu_panel_mouse(int i, int left, Tigr **layer) { // draws a panel th
     return 0;
 }
 
+static void menu_aim(int col, int last) { // safe triangle: mouse can go diagonally to the next panel, without selecting the rows in between
+    enum { AIM_MS = 300, AIM_SLOP = 4 };  // how long it can go without getting any closer, and some room for hands that shake
+    static int x, y, best, from = -1; static uint64_t until; // where the triangle starts. it ends at both corners of the next panel
+    int edge = (col + 1) * MENU_PANEL, H = menu_height(), was = until != 0;
+    if( col >= 0 && col < last && col == from && !menu.lb && !menu.click && menu.mx >= x ) {
+        float t = (menu.mx - x + AIM_SLOP) / (float)(edge - x + AIM_SLOP);
+        if( menu.my >= y - y * t && menu.my <= y + (H - y) * t ) {
+            if( menu.mx > best ) best = menu.mx, until = time_ns() + AIM_MS * 1000000ull;
+            if( time_ns() < until ) { menu.moved = 0; return; }
+        }
+    }
+    if( was && col == from ) menu.moved = 1; // it was not going there: select the row below the mouse, even if it has stopped
+    x = best = menu.mx, y = menu.my, from = col, until = 0;
+}
+
 static void menu_panels(int page) {
     static int base, grab = -1; int H = menu_height();
     menu.looking = page;
@@ -176,6 +191,8 @@ static void menu_panels(int page) {
     if( keys ) menu_col = 0;
     if( col >= 0 && (menu.moved || menu.click || menu.press) && menu.my >= 0 && menu.my < H ) menu_col = col; // above or below the panels: they stay as they are
     if( menu.up | menu.down | menu.pgup | menu.pgdn | menu.home | menu.end | (menu.moved && !col && menu.mx >= 0 && menu.mx < MENU_PANEL) ) menu.touched = 1;
+
+    menu_aim(col, last);
 
     // current one
     struct { int mx, my, click, press, moved; float wheel; } m = { menu.mx, menu.my, menu.click, menu.press, menu.moved, menu.wheel };

@@ -27,6 +27,9 @@ int audio_read = 0;          // Read position
 
 static SDL_AudioStream *audio_stream;
 
+void record_audio(float l, float r); // see: video/sys_ffmpeg.h
+void record_voice(float v);
+
 // Number of samples that audio device would like to receive now. we try to stay ~46ms ahead of it
 static int audio_expect() {
     enum { AUDIO_LATENCY = AUDIO_BUFFERLEN/4, AUDIO_PACKET = 64 };
@@ -46,6 +49,7 @@ static void push_audio(int count) {
         float *s = (float*)&audio_mixed[ audio_read ];
         for (int i = 0; i < count * AUDIO_CHANNELS; i += AUDIO_CHANNELS) {
             float m = mix(0.5f);
+            record_voice(m);
 #if AUDIO_CHANNELS == 2
             s[i+0] += m;
             s[i+1] += m;
@@ -116,6 +120,8 @@ void audio_queue(float sample, float samples[7], int ays) {
         }
 #endif
 
+        record_audio(audio_mixed[audio_write].l, audio_mixed[audio_write].r);
+
         audio_buffer1[audio_write] = samples[0];
         audio_buffer2[audio_write] = samples[1];
         audio_buffer3[audio_write] = samples[2];
@@ -146,6 +152,20 @@ void audio_queue(float sample, float samples[7], int ays) {
 
         underruns = overruns = 0; // Reset counters after logging
     }
+}
+
+void audio_idle(void) { // to be called while machine is paused: nobody queues samples then, but effects still have to be heard
+    float mix(float); int play_any(void);
+    int count = audio_expect();
+    if( count <= 0 || !play_any() ) return;
+
+    static float2 s[AUDIO_BUFFERLEN];
+    for( int i = 0; i < count; ++i ) {
+        float m = mix(0.5f);
+        record_voice(m);
+        s[i].l = s[i].r = m;
+    }
+    SDL_PutAudioStreamData(audio_stream, s, count * AUDIO_CHANNELS * sizeof(float));
 }
 
 void audio_reset(void) {

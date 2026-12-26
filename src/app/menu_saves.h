@@ -229,6 +229,7 @@ static void save_load(int i) {
         tape_seeki(saves[i].seek), driveA.flipped = saves[i].flipped;
         quicksave_media(&quicksaves[i], quicksave(SAVE_SELF)), saves[i].serial = media_serial;
     }
+    RZX_reset(); // media could be a replay. play from here
     menu_close(), menu_tell(missing ? "Loaded, but its tape or disk is missing." : "Loaded.");
 }
 static void saves_continue(const char *id) { saves_all = 0, saves_list(va("[%s]/", id)), save_load(0); } // newest one of a game
@@ -311,6 +312,6 @@ static void menu_page_saves() {
     if( menu_button(cells + 3, MENU_X + bw * 3, y, bw,     17, "Menus", menu_shots_ui ? "On" : "Off") ) menu_shots_ui ^= 1;
     if( *s == cells + 0 ) menu_line("Saves of any game, or just of this one.|ENTER Change");
     if( *s == cells + 1 ) menu_line("Takes a picture, .png|ENTER Take it");
-    if( *s == cells + 2 ) menu_line("Records a video, .mp4, no sound.|ENTER Change");
+    if( *s == cells + 2 ) menu_line("Records a video, .mp4|ENTER Change");
     if( *s == cells + 3 ) menu_line("Whether menus are in pictures too.|ENTER Change");
 }

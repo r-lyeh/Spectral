@@ -22,10 +22,10 @@ void host_init(void) {
 
 void host_input(int blocked) { // to be called once per frame
     struct mouse m = mouse();
-    zx_input.x = m.x - (_32 - mouse_offsets()[0]);
-    zx_input.y = m.y - (_24 - mouse_offsets()[1]);
-    zx_input.mx = m.x + mouse_wraps()[0];
-    zx_input.my = m.y + mouse_wraps()[1];
+    zx_input.x = m.px - _32;
+    zx_input.y = m.py - _24;
+    zx_input.mx = (int)floorf((m.wx + mouse_wraps()[0]) / os.scale_pic);
+    zx_input.my = (int)floorf((m.wy + mouse_wraps()[1]) / os.scale_pic);
     zx_input.lb = m.lb, zx_input.mb = m.mb, zx_input.rb = m.rb;
     zx_input.blocked = blocked;
     mouse_wrap(host_mouse_captured && !blocked);

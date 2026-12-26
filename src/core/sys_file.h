@@ -78,12 +78,30 @@ const char *basename( const char *pathfile ) {
     return a > b ? a : b > a ? b : pathfile;
 }
 
+static char exe_path[MAX_PATH]; // set only if working folder is not the one of the executable (macos bundles)
+static char exe_dir[MAX_PATH];  // same
+const char *exefile(void) { return exe_path[0] ? exe_path : __argv[0]; }
+
+int cwdbundle(const char *dir, const char *home) { // updating the app replaces the whole bundle, so user files cannot be in there
+    if( !strstr(dir, ".app/Contents/MacOS") || !home || !home[0] ) return 0;
+    char to[MAX_PATH], path[MAX_PATH + 32], old[MAX_PATH + 32];
+    if( snprintf(to, sizeof(to), "%s/Library/Application Support/Spectral", home) >= (int)sizeof(to) ) return 0;
+#ifndef _WIN32
+    mkdir(to, 0755);
+#endif
+    snprintf(old, sizeof(old), "%s/.Spectral", dir), snprintf(path, sizeof(path), "%s/.Spectral", to);
+    if( is_folder(old) && !is_folder(path) && rename(old, path) ) return 0; // older versions left them there. stay if they cannot be moved
+    return !chdir(to);
+}
+
 void cwdexe(void) {
 #ifdef __APPLE__
-    char buffer[MAX_PATH]={0};
+    char buffer[MAX_PATH]={0}, full[MAX_PATH]={0};
     realpath(__argv[0],buffer);
+    strcpy(full, buffer);
     if(strrchr(buffer,'/')) 1[strrchr(buffer,'/')] = '\0';
-    chdir(buffer);
+    if( cwdbundle(buffer, getenv("HOME")) ) strcpy(exe_path, full), strcpy(exe_dir, buffer);
+    else chdir(buffer);
 #elif defined _WIN32
     // relocate cwd to exe folder (relative paths wont work from this point)
     char path[MAX_PATH]={0};

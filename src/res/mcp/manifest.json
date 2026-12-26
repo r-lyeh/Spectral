@@ -1,0 +1,108 @@
+{
+  "manifest_version": "0.3",
+  "name": "spectral",
+  "display_name": "Spectral",
+  "version": "2.1.0",
+  "description": "A ZX Spectrum that Claude can use: load games, press keys, look at the screen, write BASIC, and debug Z80 code.",
+  "long_description": "Runs Spectral with no window and no sound. It loads tapes, disks and snapshots of this computer, or searches the ZXDB catalog and downloads them. Time stands still while Claude thinks.\n\nIt has its own folder: options, saves and session of your regular Spectral are not touched. State is lost once Claude closes it.",
+  "author": {
+    "name": "r-lyeh",
+    "url": "https://github.com/r-lyeh/Spectral"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/r-lyeh/Spectral"
+  },
+  "homepage": "https://spectral.zxe.io",
+  "license": "Unlicense",
+  "icon": "icon.png",
+  "keywords": [
+    "zx spectrum",
+    "emulator",
+    "z80",
+    "basic",
+    "retro"
+  ],
+  "server": {
+    "type": "binary",
+    "entry_point": "server/Spectral.exe",
+    "mcp_config": {
+      "command": "${__dirname}/server/Spectral.exe",
+      "args": [
+        "--mcp"
+      ],
+      "env": {}
+    }
+  },
+  "tools": [
+    {
+      "name": "search_games",
+      "description": "Searches the embedded ZXDB catalog of ZX Spectrum software, by title, author, company, year."
+    },
+    {
+      "name": "open_game",
+      "description": "Loads a file of this computer (tap tzx pzx csw dsk trd scl mgt img fdi z80 sna szx rom, or a zip with them), or downloads one from the catalog by its id."
+    },
+    {
+      "name": "reset",
+      "description": "Restarts the machine, as another model if given, and waits until it is ready."
+    },
+    {
+      "name": "run",
+      "description": "Lets the machine run for some frames, 50 per second."
+    },
+    {
+      "name": "press_keys",
+      "description": "Presses keys one after another, then runs a bit more."
+    },
+    {
+      "name": "type_text",
+      "description": "Types a text, for BASIC and for games that ask for words."
+    },
+    {
+      "name": "screenshot",
+      "description": "Picture of the screen now."
+    },
+    {
+      "name": "read_screen",
+      "description": "Text on the screen: 24 rows of 32 letters."
+    },
+    {
+      "name": "get_state",
+      "description": "Z80 registers, flags, interrupts, memory paging, stack, and next instructions."
+    },
+    {
+      "name": "read_memory",
+      "description": "Bytes from memory, as the Z80 sees them now."
+    },
+    {
+      "name": "write_memory",
+      "description": "Writes bytes: cheats, data or machine code."
+    },
+    {
+      "name": "set_registers",
+      "description": "Changes Z80 registers."
+    },
+    {
+      "name": "disassemble",
+      "description": "Z80 instructions from an address."
+    },
+    {
+      "name": "step",
+      "description": "Runs one or more Z80 instructions, and tells registers after each one."
+    },
+    {
+      "name": "save_state",
+      "description": "Keeps this moment in memory, to come back to it with load_state."
+    },
+    {
+      "name": "load_state",
+      "description": "Goes back to a moment kept with save_state."
+    }
+  ],
+  "compatibility": {
+    "platforms": [
+      "win32"
+    ]
+  }
+}

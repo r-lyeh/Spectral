@@ -14,47 +14,75 @@
 
 #include "zx/z80_timing.h"
 
-enum { BUS_IDLE = 0, BUS_MREQ = 1, BUS_IORQ = 2 };
+// what CPU is doing on the bus during current T-state. ULA decides whether to stop the clock with this. see ula_contends()
+enum {
+    BUS_IDLE = 0,    // internal T-states. 16/48/128/+2 look at the address only, so they can be stopped as well
+    BUS_MREQ = 1,    // T1 of any memory access
+    BUS_IORQ = 2,    // T1 of any port access
+    BUS_IORQ2 = 3,   // T2 of any port access
+    BUS_HOLD = 4,    // access in progress: cannot be stopped anymore
+    BUS_REFRESH = 5, // T4 of opcode fetches, when I points to contended memory: ULA does not stop it. see snow in beam_tick()
+};
 word bus_addr;           // address bus. holds last value while bus is idle
-byte bus_ctl = BUS_IDLE; // what CPU is doing on the bus during current T-state
+byte bus_ctl = BUS_IDLE;
 byte int_line;           // INT pin, driven by ULA
 uint64_t cpu_fetches;    // M1 cycles so far (used by .rzx)
 
 static struct {
-    int pos;             // T-states since current M1 cycle started
+    int pos;             // T-states since current M1 cycle started. 0 is T1
     int used;            // T-states in previous M1 cycles of this instruction (prefixes)
     int m1s;             // M1 cycles seen in this instruction
     int refresh;         // T-state where refresh address shows up in bus
+    int hold;            // T-states until this one belong to a bus access that is already running
     int set;             // z80_timing[] table in use
+    byte i, r;           // refresh address, as it was before running the instruction
     uint32_t when;       // T-states of next bus accesses
 } cpu_bus;
 
+int ula_snows(byte i); // true if refresh cycles disturb the ULA
+void ula_latch(word addr, byte value); // byte stays in the floating bus of +2A/+3
+
 static void cpu_advance(int to) { // to T-state, relative to current M1 cycle
     while( cpu_bus.pos < to ) {
-        if( bus_ctl == BUS_IDLE ) {
-            int stop = cpu_bus.pos < cpu_bus.refresh && to > cpu_bus.refresh ? cpu_bus.refresh : to;
-            zx_ticks(stop - cpu_bus.pos);
-            cpu_bus.pos = stop;
-        } else {
-            zx_tick();
-            cpu_bus.pos++;
-            bus_ctl = BUS_IDLE;
+        int stop = to;
+        if( cpu_bus.pos < cpu_bus.hold && stop > cpu_bus.hold ) stop = cpu_bus.hold;
+        if( cpu_bus.pos < cpu_bus.refresh && stop > cpu_bus.refresh ) stop = cpu_bus.refresh;
+        bus_ctl = cpu_bus.pos < cpu_bus.hold ? BUS_HOLD : BUS_IDLE;
+        if( cpu_bus.pos == cpu_bus.refresh ) {
+            bus_addr = (cpu_bus.i << 8) | (cpu_bus.r & 127);
+            if( ula_snows(cpu_bus.i) ) bus_ctl = BUS_REFRESH, stop = cpu_bus.pos + 1;
         }
-        if( cpu_bus.pos == cpu_bus.refresh ) bus_addr = cpu.i << 8, bus_ctl = BUS_MREQ;
+        if( bus_ctl == BUS_REFRESH ) zx_tick();
+        else zx_ticks(stop - cpu_bus.pos);
+        cpu_bus.pos = stop;
     }
 }
-static void cpu_next_access(word addr, byte ctl) {
-    cpu_advance(cpu_bus.when & 255);
+static void cpu_next_access(word addr, byte ctl, int late) { // z80_timing[] tells T2 of every access, but T3 (late) when reading ports
+    int T2 = (cpu_bus.when & 255) - late;
     cpu_bus.when >>= 8;
-    bus_addr = addr, bus_ctl = ctl;
+    cpu_advance(T2 - 2);
+    bus_addr = addr, bus_ctl = ctl, zx_tick();
+    cpu_bus.pos = T2 - 1;
+}
+static void cpu_mem_access(word addr) {
+    cpu_next_access(addr, BUS_MREQ, 0);
+    bus_ctl = BUS_HOLD, zx_tick();
+    cpu_bus.pos++, cpu_bus.hold = cpu_bus.pos + 1; // T3
+}
+static void cpu_port_access(word port) { // T2
+    bus_ctl = BUS_IORQ2, zx_tick();
+    cpu_bus.pos++, cpu_bus.hold = port & 1 ? 0 : cpu_bus.pos + 2; // T3+T4. odd ports in contended addresses can be stopped at any T-state
 }
 
 static uint8_t cpu_cb_opcode(void *_, uint16_t addr) {
-    if( cpu_bus.m1s++ ) cpu_advance(4), cpu_bus.used += 4, cpu_bus.pos = 0;
-    bus_addr = addr, bus_ctl = BUS_MREQ;
+    if( cpu_bus.m1s++ ) { // after a prefix
+        cpu_advance(3), cpu_bus.used += 4, cpu_bus.pos = 0;
+        bus_addr = addr, bus_ctl = BUS_MREQ, zx_tick();
+    }
+    cpu_bus.i = cpu.i, cpu_bus.r = cpu.r;
     ++cpu_fetches;
 
-    byte op = zx_mem_fetch(addr);
+    byte op = zx_mem_fetch(addr); ula_latch(addr, op);
     switch( cpu_bus.set ) {
         case 0: case 3:
             /**/ if( op == 0xDD || op == 0xFD ) cpu_bus.set = 3;
@@ -70,8 +98,9 @@ static uint8_t cpu_cb_opcode(void *_, uint16_t addr) {
     return op;
 }
 static uint8_t cpu_cb_read(void *_, uint16_t addr) {
-    cpu_next_access(addr, BUS_MREQ);
-    return zx_mem_read(addr);
+    cpu_mem_access(addr);
+    byte v = zx_mem_read(addr); ula_latch(addr, v);
+    return v;
 }
 static uint8_t cpu_cb_operand(void *_, uint16_t addr) {
     byte v = cpu_cb_read(_, addr);
@@ -79,30 +108,33 @@ static uint8_t cpu_cb_operand(void *_, uint16_t addr) {
     return v;
 }
 static void cpu_cb_write(void *_, uint16_t addr, uint8_t value) {
-    cpu_next_access(addr, BUS_MREQ);
-    zx_mem_write(addr, value);
+    cpu_mem_access(addr);
+    zx_mem_write(addr, value); ula_latch(addr, value);
 }
 static uint8_t cpu_cb_in(void *_, uint16_t port) {
-    cpu_next_access(port, BUS_IORQ);
+    cpu_next_access(port, BUS_IORQ, 1);
+    cpu_port_access(port);
+    cpu_advance(cpu_bus.pos + 2); // data is sampled during last T-state. this matters for the floating bus
     return inport(port);
 }
 static void cpu_cb_out(void *_, uint16_t port, uint8_t value) {
-    cpu_next_access(port, BUS_IORQ);
-    outport(port, value);
+    cpu_next_access(port, BUS_IORQ, 0);
+    outport(port, value); // before ULA has a chance to stop T2
+    cpu_port_access(port);
 }
 static uint8_t cpu_cb_halted(void *_, uint16_t pc) {
-    bus_addr = pc - 1, bus_ctl = BUS_MREQ;
+    cpu_bus.i = cpu.i, cpu_bus.r = cpu.r;
     return ++cpu_fetches, 0;
 }
 static uint8_t cpu_cb_int(void *_, uint16_t pc) { // INT acknowledge. pushes at T9,T12; vector is read at T15,T18 (IM2)
     cpu_bus.when = cpu.im == 2 ? 0x110E0B08 : 0x0B08;
-    cpu_bus.refresh = 4;
-    cpu_advance(2), bus_ctl = BUS_IORQ;
+    cpu_bus.refresh = 4, cpu_bus.hold = 6;
+    cpu_bus.i = cpu.i, cpu_bus.r = cpu.r;
     return ++cpu_fetches, 0xFF;
 }
 static uint8_t cpu_cb_nmi(void *_, uint16_t pc) { // NMI acknowledge. pushes at T7,T10
     cpu_bus.when = 0x0906;
-    bus_addr = pc, bus_ctl = BUS_MREQ;
+    cpu_bus.i = cpu.i, cpu_bus.r = cpu.r;
     return ++cpu_fetches, 0;
 }
 
@@ -142,12 +174,14 @@ int rom_patch_trap(); // tape loader trap
 void zx_cpu_step(void) { // runs a single instruction, or interrupt response, or prefix, or 4 T-states of HALT
     // INT is sampled at last T-state of previous instruction, before T1
     int irq = !!int_line;
+    int ack = irq && cpu.iff1 && cpu.resume != Z80_RESUME_XY && cpu.data.uint8_array[0] != 0xFB;
+    bus_addr = PC(cpu) + (cpu.resume == Z80_RESUME_XY); // while halted, it keeps on reading the address after HALT. see: halt2int test
+    bus_ctl = ack ? BUS_HOLD : BUS_MREQ;
     zx_tick();
-    bus_ctl = BUS_IDLE;
 
     if( cpu.resume != Z80_RESUME_XY ) cpu_bus.set = 0;
     cpu_bus.pos = cpu_bus.used = cpu_bus.m1s = 0;
-    cpu_bus.refresh = 2;
+    cpu_bus.refresh = 2, cpu_bus.hold = 3;
 
     if( irq != cpu.int_line || irq ) z80_int(&cpu, irq);
 

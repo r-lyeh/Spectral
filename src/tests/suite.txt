@@ -21,7 +21,7 @@
 # tape loaders
 48 600 - 63254074619c52c3 ad174506303afdcb tape/polarity_loader.tap
 48 900 - aae33765c3ab0440 39dfa8d50f335a89 tape/Tape Test (2009-08-08)(Woodmass, Mark)[!].tap
-48 600 - 91ec66c42da2cc28 a62a03b6b28c0fe5 snowhold.tap
+48 600 - 24a27ef7af66c1b0 a62a03b6b28c0fe5 snowhold.tap
 
 # input
 48 300 - eed8a9c783b69944 235a943f831406e1 KeyJoyTest-v.003.025.z80

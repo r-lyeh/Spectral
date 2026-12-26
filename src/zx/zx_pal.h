@@ -865,46 +865,52 @@ void palette_use(int palette, int bloom_cfg) {
     if(bloom_cfg) ZX_BLOOM = atoi(ZXPaletteNames[palette]);
 }
 
-static int palette_load_jasc(rgba *pal32, const char *text, int size) {
-    if (!pal32 || !text || size <= 16) return 0;
+static int palette_load_text(rgba *pal32, const char *text) { // .pal (JASC: paint shop pro, aseprite), .gpl (gimp, inkscape) and .hex (lospec)
+    enum { JASC, GPL, HEX };
+    int format = !strncmp(text, "JASC-PAL", 8) ? JASC : !strncmp(text, "GIMP Palette", 12) ? GPL : HEX;
+    rgba cols[256]; int num = 0;
 
-    char version[16];
-    int colors;
-    int consumed = 0;
-
-    if (sscanf(text, "JASC-PAL %15s %d%n",
-               version, &colors, &consumed) != 2 ||
-        strcmp(version, "0100") != 0 ||
-        colors != 16 ||
-        consumed <= 0) {
-        return 0;
-    }
-
-    const char *p = text + consumed;
-
-    for (int i = 0; i < 16; ++i) {
-        int r, g, b;
-        int n = 0;
-
-        if (sscanf(p, " %d %d %d%n", &r, &g, &b, &n) == 3)
-        if (n > 0)
-        if (r >= 0 && r <= 255)
-        if (g >= 0 && g <= 255)
-        if (b >= 0 && b <= 255) {
-            pal32[i] = rgb(r, g, b);
-            p += n;
-            continue;
+    for( int line = 0; *text && num < 256; ++line ) {
+        int r, g, b, n = 0; char buf[128];
+        snprintf(buf, sizeof(buf), "%.*s", (int)strcspn(text, "\r\n"), text);
+        text += strcspn(text, "\r\n"), text += *text == '\r', text += *text == '\n';
+        if( format == HEX ) {
+            const char *c = buf + (buf[0] == '#'); int len = strspn(c, "0123456789abcdefABCDEF");
+            if( !buf[0] ) continue;
+            if( len != 6 || c[6 + strspn(c + 6, " \t")] || sscanf(c, "%2x%2x%2x", (unsigned*)&r, (unsigned*)&g, (unsigned*)&b) != 3 ) return 0;
         }
-
-        return 0;
+        else if( (format == JASC && line < 3) || sscanf(buf, " %d %d %d%n", &r, &g, &b, &n) != 3 || !n ) continue; // headers, comments
+        if( r < 0 || r > 255 || g < 0 || g > 255 || b < 0 || b > 255 ) return 0;
+        cols[num++] = rgb(r, g, b);
     }
+    if( num < 2 ) return 0;
+    if( num == 16 ) return memcpy(pal32, cols, 16 * sizeof(rgba)), 1; // same order as ours
 
-    while (isspace((unsigned char)*p)) ++p;
-    int ok = (*p == '\0');
-
-    return ok;
+    // other sizes: closest colour to each one of the spectrum
+    for( int i = 0; i < 16; ++i ) {
+        int level = i & 8 ? 255 : 205, R = i & 2 ? level : 0, G = i & 4 ? level : 0, B = i & 1 ? level : 0, best = 0; double least = 1e9;
+        for( int k = 0; k < num; ++k ) {
+            double r = (int)(cols[k] & 255) - R, g = (int)(cols[k] >> 8 & 255) - G, b = (int)(cols[k] >> 16 & 255) - B, d = r*r*0.3 + g*g*0.59 + b*b*0.11;
+            if( d < least ) least = d, best = k;
+        }
+        pal32[i] = cols[best];
+    }
+    return 1;
+}
+int pal_is_file(const char *fname) {
+    return strendi(fname, ".pal") || strendi(fname, ".gpl") || strendi(fname, ".hex");
 }
 int pal_loadbin(const void *palette, int size) {
+    char *text = palette && size > 12 && size < 65536 ? calloc(1, size + 1) : NULL;
+    if( text ) {
+        rgba parsed[16]; memcpy(text, palette, size);
+        int ok = palette_load_text(parsed, text); free(text);
+        if( ok && writefile(".Spectral/Spectral.pal", palette, size) ) { // save for later
+            rgba *pal32 = ZXPalettes[ (countof(ZXPalettes) - 1) ];
+            for( int i = 0; i < 16; ++i ) pal32[i] = parsed[i] | rgb(0,0,0); // set alpha
+            return 1;
+        }
+    }
     if( palette && size == 64 ) {
         if( writefile(".Spectral/Spectral.pal", palette, size) ) { // save for later
             rgba *pal32 = ZXPalettes[ (countof(ZXPalettes) - 1) ];
@@ -917,16 +923,6 @@ int pal_loadbin(const void *palette, int size) {
         if( writefile(".Spectral/Spectral.pal", palette, size) ) { // save for later
             rgba *pal32 = ZXPalettes[ (countof(ZXPalettes) - 1) ];
             for( int i = 0; i < 16; ++i ) memcpy(pal32 + i, (byte*)palette + i*3, 3);
-            for( int i = 0; i < 16; ++i ) pal32[i] |= rgb(0,0,0); // set alpha
-            return 1;
-        }
-    }
-    if( palette && size > 64 ) {
-        rgba parsed[16];
-        if (palette_load_jasc(parsed, palette, size))
-        if (writefile(".Spectral/Spectral.pal", palette, size)) {
-            rgba *pal32 = ZXPalettes[ (countof(ZXPalettes) - 1) ];
-            memcpy(ZXPalettes[countof(ZXPalettes) - 1], parsed, sizeof parsed);
             for( int i = 0; i < 16; ++i ) pal32[i] |= rgb(0,0,0); // set alpha
             return 1;
         }

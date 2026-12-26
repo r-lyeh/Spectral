@@ -84,6 +84,11 @@ float mix(float dt) {
     return (accum / (voices+!voices)) * !!ZX_AY;
 }
 
+int play_any(void) { // true if anything is being played
+    for( int i = 0; i < voices_max; ++i ) if( voice[i].count ) return 1;
+    return 0;
+}
+
 int play_voice(voice_t w, int sample_id, unsigned count) {
     voice_t *v = 0;
     // find current slot

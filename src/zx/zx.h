@@ -96,17 +96,18 @@ int do_audio = 1;
 
 int ZX_PLAYER = 0; // 0:app is full featured emulator, 1:app is a small zx player with reduced functionality
 
-int ZX_BROWSER = 1; // game browser version to use, currently only v0 and v1 are supported
+int ZX_BROWSER = 1; // whether games list includes the online games
 int ZX_DEVTOOLS = 0; // 0: regular, 1: development tools (@todo: profiler,analyzer)
 int ZX_DEBUG = 0; // status bar, z80 disasm
 int ZX_INPUT = 1;
 
 int ZX_ALTROMS = 0; // 0:(no, original), 1:(yes, custom)
 
-int ZX_MULTIFACE = 0; // 0:(no), 1:(yes, any kind)
+int ZX_MULTIFACE = 1; // 0:(no), 1:(yes, any kind)
 int ZX_HAL10H8 = 1; // 0:(good), 1:(faulty HAL10H8 chip, as used in 128/+2 models)
 int ZX_PRINTUI = 0; // whether print UI yes/no in both screenshots and/or video records
-int ZX_ZOOM = 2; // 0..1:x1, 2:x2, 3:x3, 4:x4, >4:x8
+int ZX_SCALE = 0; // size of the machine picture. 0: largest one that fits, else x1,x2,x3... in real pixels. (replaces ZX_ZOOM, that was relative to desktop scaling)
+int ZX_SCALEUI = 0; // size of menus. same
 int ZX_FULLSCREEN = 0; // 0:no, 1:yes
 
 int ZX_TS;
@@ -118,7 +119,7 @@ float ZX_FPS, ZX_RPS; // projected framerate on app, also frames the zx can rend
 // ----------- serialized
 
 int ZX_RF = !DEV;
-int ZX_CRT = !DEV; // 0:flat, 1:crt shader, 2:pal composite
+int ZX_CRT = !DEV; // 0:flat, 1:crt shader, 2:pal composite, with the timings of each model
 int ZX_BLUR = 50; // 0:off .. 100:max
 int ZX_BLOOM = 0; // 0:off .. 100:max
 int ZX_GRAIN = 0; // 0:off .. 100:max
@@ -158,7 +159,9 @@ int ZX_KLMODE_PATCH_NEEDED = 0; // helper internal variable, must be init to mat
 int ZX_STEREO = 1; // 0: mono, 1: stereo
 int ZX_WAVES = 0; // 0: no, 1: yes
 int ZX_MUTE = 0; // no sound at all
-int ZX_DEMOS = 0; // whether games list includes the demoscene
+int ZX_BEEPER = 1; // yes/no: beeper and tape can be heard
+int ZX_FASTZ80 = 0; // 0: 3.5 MHz, 1: 7 MHz, 2: 14 MHz. only the cpu: frame rate and AY music are the same. see: zx_turbo()
+int ZX_DEMOS = 0; // whether games list includes the online demoscene. can be the only one
 int ZX_HORACE = 0; // 0: no, 1: player1 controlled (keys), 2: player2 controller (gamepad)
 int ZX_LOBBY = 0; // 0: no, 1: yes
 char *ZX_NICK = 0; // nickname in lobby
@@ -240,7 +243,7 @@ char *ZX_SHADER = 0; // path to the custom shader file
     X(ZX_ALTROMS) \
     X(ZX_PALETTE) X(ZX_PALETTE_PREVIEW) \
     X(ZX_MULTIFACE) \
-    X(ZX_ZOOM) X(ZX_FULLSCREEN) X(ZX_WAVES) X(ZX_LENSLOK) X(ZX_SHADED) X(ZX_LOBBY) X(ZX_HORACE) X(ZX_MUTE) X(ZX_DEMOS) \
+    X(ZX_SCALE) X(ZX_SCALEUI) X(ZX_FULLSCREEN) X(ZX_WAVES) X(ZX_LENSLOK) X(ZX_SHADED) X(ZX_LOBBY) X(ZX_HORACE) X(ZX_MUTE) X(ZX_DEMOS) X(ZX_BEEPER) X(ZX_FASTZ80) \
     X(ZX_BLUR) X(ZX_BLOOM) X(ZX_TABS) X(ZX_STEREO) X(ZX_FLASHLOAD) X(ZX_PAUSE) X(ZX_CONSOLE) X(ZX_TURBOSOUND) \
     X(ZX_RESUME) X(ZX_AUTOLOAD) X(ZX_TAPECOUNTER) X(ZX_FACE_COLORS) X(ZX_FACE_HUE) X(ZX_FACE_LIGHT) X(ZX_FACE_CONTRAST) X(ZX_FACE_DITHER) X(ZX_FACE_MIRROR) X(ZX_FPSCOUNTER) X(ZX_GRAIN) X(ZX_FNDEFAULTS)
 
@@ -382,7 +385,7 @@ uint64_t media_seek[16];
 
 enum { ALL_FILES = 0, GAMES_AND_ZIPS = 5*4, GAMES_ONLY = 8*4, TAPES_AND_DISKS_ONLY = 13*4, DISKS_ONLY = 17*4 };
 int file_is_supported(const char *filename, int skip) {
-    const char *exts = ".fx .pal.pok.scr.ay .gz .zip.rar.rom.sna.z80.rzx.szx.tap.tzx.pzx.csw.dsk.img.mgt.trd.fdi.scl.$b.$c.$d.";
+    const char *exts = ".fx .pal.gpl.hex.pok.scr.ay .gz .zip.rar.rom.sna.z80.rzx.szx.tap.tzx.pzx.csw.dsk.img.mgt.trd.fdi.scl.$b.$c.$d.";
     const char *ext = strrchr(filename ? filename : "", '.');
     if( !ext ) return 0;
     char ext1[8]; snprintf(ext1, countof(ext1), "%s.", ext);
@@ -998,7 +1001,7 @@ static int tape_waiting() { // loaders wait for a whole second before looking fo
 
 void frame_new() { // logic that ticks every new frame
     // who was reading port FE in this frame? loaders do nothing else (500..1200 reads), but games read the keyboard from time to time (8..40 reads)
-    int loader = autoplay_numreads > 200, maybe = autoplay_numreads + tape_maybe > 200 || tape_waiting();
+    int many = 200 * zx_turbo(), loader = autoplay_numreads > many, maybe = autoplay_numreads + tape_maybe > many || tape_waiting();
     tape_hz = autoplay_freq;
     autoplay_freq = autoplay_numreads = tape_maybe = 0;
 
@@ -1116,8 +1119,7 @@ void audio_sync() {
         if( do_audio && sample_ready ) {
             output[0] = buzz.sample; // for 48K vis
 
-            float master = 0.98f * !!ZX_AY; // @todo: expose ZX_AY_VOLUME / ZX_BEEPER_VOLUME instead
-            float sample = (buzz.sample * 0.75f + ay_sample * 0.25f) * master;
+            float sample = (buzz.sample * 0.75f * !!ZX_BEEPER + ay_sample * 0.25f) * 0.98f; // @todo: ZX_AY_VOLUME / ZX_BEEPER_VOLUME
 
             zx_host.audio(sample, output, 1+(ZX&1));
         }
@@ -1242,7 +1244,7 @@ void outport(word port, byte value) {
     }
 
     // sorted ports
-    if (ZX >= 128) if(!(port & (0xFFFF^0x7FFD))) { port_0x7ffd(value); return; }
+    if (ZX >= 128) if(!(port & (0xFFFF^0x7FFD))) { port_0x7ffd(value); if(!(port & 1)) port_0x00fe(value); return; } // ula listens to even ports too. see: Out7FFC test
 
 
     // ula+ register port
@@ -1485,8 +1487,7 @@ byte inport_(word port) {
 
     // +2a/+3
     if( ZX >= 210 ) {
-    if(!(port & (0xFFFF^0x2FFD))) return inport_0x2ffd();
-    if(!(port & (0xFFFF^0x3FFD))) return inport_0x3ffd();
+    if((port & 0xf002) == 0x3000) return inport_0x3ffd(); // 0011xxxx xxxxxx0x   fdc data
     }
 
     // ulaplus read data
@@ -1523,7 +1524,7 @@ byte inport_(word port) {
 
     // ay
     if( ZX >= 128 /*|| ZX_GUNSTICK*/ )
-    if(!(port & (0xFFFF^0xFFFD))) return inport_0xfffd();
+    if((port & (ZX >= 210 ? 0x8002 : 0xc002)) == (ZX >= 210 ? 0x8000 : 0xc000)) return inport_0xfffd(); // 11xxxxxx xxxxxx0x   (+2A/+3 answer to 0xBFFD too)
 
     // fuller joystick
     if(!(port & (0xFF^0x7F))) return fuller;
@@ -1688,13 +1689,10 @@ byte inport_(word port) {
     // - Sidewize
     // - Short Circuit
     if( ZX_PENTAGON ) return 0xFF;
-    if( ZX >= 210 ) { // if +2A/+3 case (see: http://sky.relative-path.com/zx/floating_bus.html)
-        if( (1 + (4 * port) && port < 0x1000) ) { // if in ports 1, 5, 9, 13 ... 4093
-            if( !(page128 & (1<<5)) ) { // if paging is enabled
-                if( floating_bus ) return *floating_bus | 1; // the value currently read by the ULA ORed with 1
-                else return 0xFF; // @fixme: return last value that was written to, or read from, contended memory, and not strictly 0xFF
-            }
-        }
+    if( ZX >= 210 ) { // if +2A/+3 case (see: http://sky.relative-path.com/zx/floating_bus.html and https://github.com/redcode/ZXSpectrum/wiki/Floating-bus)
+        if( (port & 0xf002) == 0 ) // 0000xxxx xxxxxx0x   ports 1, 5, 9, 13 ... 4093
+            if( !(page128 & (1<<5)) ) // if paging is enabled
+                return beam.latch | 1; // last value read by the ULA, or last one that was written to, or read from, contended memory. ORed with 1
         return 0xFF;
     }
     return floating_bus ? *floating_bus : 0xFF;
@@ -1703,18 +1701,14 @@ byte inport_(word port) {
 byte inport(word port) {
 
     if( rzx.mode == RZX_PLAYBACK ) {
-        rzx_last_port = rzx_get_input();
-        if( rzx_last_port >= 0 ) return rzx_last_port;
+        int v = rzx_input();
+        if( v >= 0 ) return v;
     }
 
     byte v = inport_(port);
 #if NDEBUG <= 0
     logport(port, v, 0);
 #endif
-
-    if( rzx.mode == RZX_RECORD ) {
-        rzx_store_input(v);
-    }
 
     return v;
 }

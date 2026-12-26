@@ -7,7 +7,7 @@ static const int menu_model_ids[] = { 16, 48, 128, 200, 210, 300, 129 };
 static int menu_model_now() { int i = 0; while( i < 6 && menu_model_ids[i] != (ZX|ZX_PENTAGON) ) ++i; return i; }
 
 static const char *menu_tvs[] = { "Flat", "CRT", "PAL", "Shader" };
-static int menu_tv() { return ZX_SHADED ? 3 : ZX_CRT; }
+static int menu_tv() { return ZX_SHADED ? 3 : CLAMP(ZX_CRT, 0, 2); }
 static const char *menu_chips[] = { "Off", "Fast AY", "Accurate YM" };
 static const char *menu_speakers[] = { "Mono", "Stereo ABC", "Stereo ACB" };
 static const char *menu_fires[] = { "Off", "Slow", "Fast", "Faster" };
@@ -38,19 +38,20 @@ static struct { unsigned cmd; const char *icon, *name; } menu_actions[] = { // w
     {'MAPS',IC_MAP,"Map"},               {'SAVE',IC_DOWN,"Save"},               {'RUN', IC_RUN,"Less input lag"},
     {'TV',  IC_TV,"TV look"},            {'MAX', IC_FF,"Fast forward"}     ,    {'LOAD',IC_UP,"Load"},
     {'REC', IC_REC,"Record a video"},    {'FULL',IC_FULL,"Full screen"},        {'PIC', SNAP_STR,"Take a picture"},
-    {'GAME',FOLDER_STR,"Games"},         {'SAVS',DISK_STR,"Save and load"},     {'TLST',IC_LIST,"Tape and disk"},
+    {'GAME',FOLDER_STR,"Library"},       {'SAVS',DISK_STR,"Save and load"},     {'TLST',IC_LIST,"Tape and disk"},
     {'PLAY',IC_PLAY,"Play tape"},        {'STOP',IC_STOP,"Stop tape"},          {'PREV',IC_REW,"Previous part"},
     {'NEXT',IC_FF,"Next part"},          {'INSE',FOLDER_STR,"Insert another"},  {'EJEC',EJECT_STR,"Eject"},
     {'FAST',IC_SPEED,"Loading speed"},   {'BOOT',IC_RESET,"Reset"},             {'MODE',IC_MACHINE,"Next model"},
     {'CPU', IC_SPEED,"Next speed"},      {'FPS', IC_CLOCK,"Speed counter"},      {'NMI', IC_WAND,"Magic NMI button"},   {'ULA', IC_U,"ULA graphics"},
     {'KEYB',IC_K,"Older keyboard"},      {'RF',  IC_STATIC,"Old RF signal"},         {'CRT', IC_TV,"CRT look"},
-    {'PAL', IC_PALETTE,"Next palette"},  {'ZOOM',IC_SIZE,"Next size"},          {'LENS',IC_LENS,"Lenslok helper"},
+    {'PAL', IC_PALETTE,"Next palette"},  {'ZOOM',IC_SIZE,"Next picture size"}, {'ZOMU',IC_SIZE,"Next menu size"},          {'LENS',IC_LENS,"Lenslok helper"},
     {'AY',  IC_NOTE,"Music chip"},       {'WAVE',IC_WAVE,"Show the waves"},     {'JOY', JOYSTICK_STR,"Controls"},
     {'FIRE',IC_FIRE,"Autofire"},         {'MICE',MOUSE_STR,"Mouse"},            {'GUNS',GUN_STR,"Light gun"},
     {'PAD0',JOYSTICK_STR,"Gamepad buttons"},   {'KL',  IC_L,"Letters in 48 BASIC"},   {'CLIP',IC_DOWN,"Paste text"},
     {'TENG',IC_E,"Menus in English"},    {'CHAT',IC_LOBBY,"Play together"},     {'TURB',IC_SPEED,"TurboROM"},
     {'WIPE',IC_SKULL,"Forget all media"},{'SCAN',FOLDER_STR,"My games folder"}, {'DEV', IC_BUG,"Debugger"},
-    {'MUTE',IC_NOTE,"Audio on or off"},  {'DEVT',"d","Developer tools"},      {'HELP',"i","About Spectral"},         {'QUIT',IC_QUIT,"Quit"},
+    {'MUTE',IC_NOTE,"Audio on or off"},  {'BEEP',IC_NOTE,"Beeper on or off"},   {'FCPU',IC_RUN,"Faster Z80"},
+     {'DEVT',"d","Developer tools"},      {'HELP',"i","About Spectral"},         {'QUIT',IC_QUIT,"Quit"},
 };
 static const int menu_fn_defaults[13] = { 'GAME', 'INST','TAPE','FLIP','MAPS','SAVE','RUN','TV','MAX','LOAD','REC','FULL','PIC' };
 
@@ -121,10 +122,13 @@ static void menu_report(unsigned cmd) { // function keys: tell what has changed
         break; case 'MICE': case 'GUNS': t = va("Mouse: %s", menu_mice[CLAMP(ZX_MOUSE,0,2)]);
         break; case 'KL':   t = va("Letters in 48 BASIC: %s", ZX_KLMODE ? "On" : "Off");
         break; case 'TURB': t = va("Turbo ROM: %s", ZX_TURBOROM ? "On" : "Off");
+        break; case 'BEEP': t = ZX_BEEPER ? "Beeper: On" : "Beeper: Off";
+        break; case 'FCPU': t = va("Faster Z80: %s", ZX_FASTZ80 ? va("x%d", 1 << ZX_FASTZ80) : "Off");
         break; case 'MUTE': t = ZX_MUTE ? "Audio: Off" : "Audio: On";
         break; case 'LENS': t = ZX_LENSLOK ? NULL : "Lenslok helper: Off"; // if on, there is a text already
+        break; case 'ZOOM': t = va("Size: %sx%d", ZX_SCALE ? "" : "Auto, ", os.scale_pic);
+        break; case 'ZOMU': t = va("Menu size: %sx%d", ZX_SCALEUI ? "" : "Auto, ", os.scale);
         break; case 'PIC': t = "Picture taken.";
-        break; case 'REC': t = record_enabled() ? "Video saved." : "Recording, no sound. Same key to stop.";
         break; case 'EJEC': t = "Ejected.";
         break; case 'TAPE': case 'PLAY': case 'STOP': t = !tape_loaded() ? "There is no tape." : tape_playing() ? "Tape: playing" : "Tape: stopped";
         break; case 'FLIP': t = media_side_name() ? va("Side %s", media_side_name()) : "There is no other side.";
@@ -189,12 +193,14 @@ static void menu_glitch() { // black snow, as long as reset is pressed
 }
 static void menu_page_machine() {
     static const char *speeds[] = { "50%", "60%", "100%", "120%", "150%", "200%", "400%" }; static const int speed_ids[] = { 50, 60, 100, 120, 150, 200, 400 };
+    static const char *fasts[] = { "Off", "x2", "x4" };
     static int model = -1; if( !menu.lazy || model < 0 ) model = menu_model_now();
     menu_begin("Machine");
     int row = menu.row;
     if( menu_pick(IC_MACHINE, "Model", &model, 7, menu_models, "ZX Spectrum model. It restarts.") ) menu_later('MODE', va("%d", menu_model_ids[model]));
     int speed = 0; while( speed < 6 && speed_ids[speed] < ZX_FPSMUL ) ++speed;
     if( menu_pick(IC_SPEED, "Speed", &speed, 7, speeds, "Z80 clock and frame rate.") ) ZX_FPSMUL = speed_ids[speed];
+    menu_pick(IC_RUN, "Faster Z80", &ZX_FASTZ80, 3, fasts, "3.5, 7, 14 MHz. Same frames and music.");
     menu_forward_row();
     menu_onoff(IC_CLOCK, "Speed counter", &ZX_FPSCOUNTER, "Frames per second, at the top.");
     menu_pick(IC_RUN, "Less input lag", &ZX_RUNAHEAD, 3, menu_lags, "Run-Ahead: x2 and x3 need more CPU.");
@@ -219,17 +225,18 @@ static void menu_page_machine() {
     }
 }
 static void menu_page_picture() {
-    static const char *sizes[] = { "x1", "x2", "x3", "x4", "x8" }; static int size = -1; if( !menu.lazy || size < 0 ) size = CLAMP(ZX_ZOOM - 1, 0, 4);
+    static const char *sizes[] = { "Auto", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8" }; static int size, size_ui; if( !menu.lazy ) size = CLAMP(ZX_SCALE, 0, 8), size_ui = CLAMP(ZX_SCALEUI, 0, 8);
     int tv = menu_tv(), full = ZX_FULLSCREEN; const char *key = menu_fn_for('FULL');
     menu_begin("Picture");
-    if( menu_pick(IC_TV, "TV", &tv, shader ? 4 : 3, menu_tvs, "TV mode: flat, CRT, PAL, .fx shader.") ) ZX_SHADED = tv == 3, ZX_CRT = tv == 3 ? 0 : tv, app_apply_shader();
+    if( menu_pick(IC_TV, "TV", &tv, shader ? 4 : 3, menu_tvs, tv == 2 ? "Same dots and false colours as this model." : "TV mode: flat, CRT, PAL, .fx shader.") ) ZX_SHADED = tv == 3, ZX_CRT = tv == 3 ? 0 : tv, app_apply_shader();
     menu_onoff(IC_STATIC, "Old RF signal", &ZX_RF, "Noise and ghosts of a real 80s TV.");
     menu_bar(IC_BOX, "Blur", &ZX_BLUR, "Softens the pixels.");
     menu_bar(IC_BOX, "Glow", &ZX_BLOOM, "Bloom: bright colours shine.");
     menu_bar(IC_BOX, "Grain", &ZX_GRAIN, "Film noise.");
     menu_rule();
     menu_link(IC_PALETTE, "Palettes", va("%.*s", (int)strcspn(2+ZXPaletteNames[ZX_PALETTE], "\n"), 2+ZXPaletteNames[ZX_PALETTE]), "Many of them, and your own ones.", PG_COLOURS);
-    if( menu_pick(IC_SIZE, "Size", &size, 5, sizes, "Window size.") ) menu_later('ZOOM', va("%d", size + 1));
+    if( menu_pick(IC_SIZE, "Size", &size, 9, sizes, va("Now x%d. Auto: as large as possible.", os.scale_pic)) ) menu_later('ZOOM', va("%d", size));
+    if( menu_pick(IC_SIZE, "Menu size", &size_ui, 9, sizes, va("Now x%d. Auto: small, but easy to read.", os.scale)) ) menu_later('ZOMU', va("%d", size_ui));
     if( menu_row(IC_FULL, "Full screen", full ? "On" : key ? key : "Off", "Also with ALT+ENTER.|ENTER Change") ) cmdkey = 'FULL', cmdarg = 0;
     menu_rule();
     menu_do(FOLDER_STR, "Load a shader", NULL, "Any .fx file. Needs OpenGL.|ENTER Open", 'SHAD', 0);
@@ -298,7 +305,7 @@ static void menu_page_colours() {
         return;
     }
     menu_wrap(MENU_X + 4, y + 18, MENU_W - MENU_X - 14, menu_gray(), ZXPalettesInfo[about], 1); // the one below the mouse, or current one
-    menu_line(*s == 0 ? "Click a name to use it.|" IC_LEFT " \xe2\x86\x92 Next" : *s == 18 ? "A .pal file, as your Custom one.|ENTER Open" : *s == 19 ? "Copies this one to Custom, to tweak it.|ENTER Copy" : "Make your own one.|ENTER Edit");
+    menu_line(*s == 0 ? "Click a name to use it.|" IC_LEFT " \xe2\x86\x92 Next" : *s == 18 ? ".pal .gpl .hex, as your Custom one.|ENTER Open" : *s == 19 ? "Copies this one to Custom, to tweak it.|ENTER Copy" : "Make your own one.|ENTER Edit");
 }
 
 // editor: every color of every palette, in 8 columns: black, blue, red, magenta, green, cyan, yellow and white. each one goes to the
@@ -411,6 +418,7 @@ static void menu_page_sound() {
     menu_begin("Sound");
     if( menu_row(IC_NOTE, "Audio", ZX_MUTE ? "Off" : "On", "Everything that is heard.|ENTER Change") ) ZX_MUTE = !ZX_MUTE;
     menu_rule();
+    menu_onoff(IC_NOTE, "Beeper", &ZX_BEEPER, "Speaker of the Spectrum. Tapes too.");
     menu_pick(IC_MUSIC, "Music chip", &ZX_AY, 3, menu_chips, "AY core: off, AY fast, YM accurate.");
     menu_pick(IC_WAVE, "Speakers", &ZX_STEREO, 3, menu_speakers, "ABC is Western, ACB is Eastern.");
     menu_onoff(IC_MUSIC, "Two music chips", &ZX_TURBOSOUND, "TurboSound: 6 channels.");
@@ -452,9 +460,9 @@ static void menu_page_typing() {
 }
 static void menu_page_more() {
     menu_begin("More");
-    int catalog = !!ZX_BROWSER;
-    if( menu_onoff(IC_GLOBE, "Online catalog", &catalog, "ZXDB. Off: only games on this PC.") ) ZX_BROWSER = catalog, games_.dirty = 1;
-    if( menu_onoff(IC_WAVE, "Demos too", &ZX_DEMOS, "Lists the demoscene among the games.") ) games_.dirty = 1;
+    int games = !!ZX_BROWSER;
+    if( menu_onoff(IC_GLOBE, "Online games", &games, "Games in ZXDB.") ) ZX_BROWSER = games, games_.dirty = 1;
+    if( menu_onoff(IC_WAVE, "Online demos", &ZX_DEMOS, "Demoscene in ZXDB. Both off: only files on this PC.") ) games_.dirty = 1;
     menu_do(FOLDER_STR, "My games folder", NULL, menu_fit(ZX_FOLDER ? menu_clean(ZX_FOLDER) : "Not chosen yet.", 270), 'SCAN', 0);
     menu_onoff(IC_PAUSE, "Pause when I leave", &ZX_PAUSE, "Stops when the window has no focus.");
     menu_onoff(IC_PLAY, "Carry on next time", &ZX_RESUME, "Resumes your last session.");
@@ -503,8 +511,8 @@ static void menu_page_root() { // it is always the same one, no matter what is l
         menu_rule();
     }
     if( !guest ) {
-        int catalog = zxdb_loaded() && ZX_BROWSER;
-        if( menu_row(FOLDER_STR, "Games", catalog ? "Search all" : NULL, catalog ? "ZXDB catalog and your own files.|ENTER Open" : "Your own files.|ENTER Open") ) menu_push(PG_GAMES);
+        int catalog = games_online();
+        if( menu_row(FOLDER_STR, "Library", catalog ? "Search all" : NULL, catalog ? "ZXDB catalog and your own files.|ENTER Open" : "Your own files.|ENTER Open") ) games_.fresh = 1, menu_push(PG_GAMES);
         menu_next(PG_GAMES);
         if( menu_row(IC_DOWN, "Open a file", "Or drop it", "TAP TZX PZX CSW DSK MGT TRD SNA Z80...|ENTER Open") ) menu_open_any();
         if( menu_row(IC_CONSOLE, "Start BASIC", menu_models[menu_model_now()], "Ejects everything, and restarts.|ENTER Start") ) cmdkey = 'BASI', menu_close();
@@ -517,7 +525,7 @@ static void menu_page_root() { // it is always the same one, no matter what is l
     menu_rule();
     if( !guest ) menu_link(IC_MACHINE, "Machine", menu_models[menu_model_now()], "Model, speed, input lag, Multiface.", PG_MACHINE);
     menu_link(IC_TV, "Picture", va("%s%s", menu_tvs[menu_tv()], ZX_RF ? ", RF" : ""), "TV, palettes, size, full screen.", PG_PICTURE);
-    menu_link(IC_NOTE, "Sound", ZX_MUTE ? "Off" : !ZX_AY ? "Beeper" : ZX_STEREO ? "Stereo" : "Mono", "Music chip and speakers.", PG_SOUND);
+    menu_link(IC_NOTE, "Sound", ZX_MUTE ? "Off" : !ZX_AY && !ZX_BEEPER ? "Off" : !ZX_AY ? "Beeper" : ZX_STEREO ? "Stereo" : "Mono", "Music chip and speakers.", PG_SOUND);
     menu_link(JOYSTICK_STR, "Controls", menu_joy_now(0), "Joysticks, mouse, gamepads, keys.", PG_CONTROLS);
     menu_link(LOBBY_STR2(lobby.unread && ZXFlashFlag), "Play together", together ? va("%s", menu_fit(lobby.friend_name, 70)) : lobby.state == LOBBY_ON ? lobby.unread ? va("%d new", lobby.unread) : "Online" : "Offline", "Chat, invite, join, rankings.", PG_LOBBY);
     menu_link(IC_MORE, "More", NULL, "Catalog, folder, tools, about.", PG_MORE);
@@ -539,7 +547,7 @@ static void menu_leave(int page) {
 static void menu_draw(int page) {
     static void (*pages[PG_COUNT])() = {
         [PG_ROOT] = menu_page_root, [PG_GAME] = menu_page_game, [PG_TEXT] = menu_page_text, [PG_IMAGE] = menu_page_image, [PG_CHEATS] = menu_page_cheats,
-        [PG_TRACKS] = menu_page_tracks, [PG_GAMES] = menu_page_games, [PG_VERSIONS] = menu_page_versions, [PG_SAVES] = menu_page_saves, [PG_TAPE] = menu_page_tape,
+        [PG_TRACKS] = menu_page_tracks, [PG_GAMES] = menu_page_games, [PG_VERSIONS] = menu_page_versions, [PG_REPLAYS] = menu_page_replays, [PG_SAVES] = menu_page_saves, [PG_TAPE] = menu_page_tape,
         [PG_LOADING] = menu_page_loading, [PG_MACHINE] = menu_page_machine, [PG_PICTURE] = menu_page_picture, [PG_COLOURS] = menu_page_colours, [PG_EDITOR] = menu_page_editor, [PG_SOUND] = menu_page_sound,
         [PG_CONTROLS] = menu_page_controls, [PG_PAD] = menu_page_pad, [PG_KEYS] = menu_page_keys, [PG_KEY] = menu_page_key, [PG_TYPING] = menu_page_typing,
         [PG_MORE] = menu_page_more, [PG_ABOUT] = menu_page_about, [PG_LOBBY] = menu_page_lobby, [PG_PERSON] = menu_page_person, [PG_CODE] = menu_page_code,

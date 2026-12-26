@@ -364,12 +364,10 @@ if (tam==65535) sig-=49151;
     IY(cpu) = buffer[24]<<8|buffer[23];
     IX(cpu) = buffer[26]<<8|buffer[25];
 
-#if NEWCORE
-    IFF1(cpu) = !!buffer[27];
-#else
+#if !NEWCORE
     EI(cpu) = !!buffer[27];
-    IFF1(cpu) = 
 #endif
+    IFF1(cpu) = !!buffer[27]; // both may differ. see: snap test
     IFF2(cpu) = !!buffer[28];
 
     IM(cpu) = buffer[29] == 0xFF ? 1 : buffer[29] & 0x03;
@@ -514,7 +512,8 @@ int szx_load(const byte *src, int len) {
             IY(cpu)  = p[1] * 256 + p[0]; p += 2;
             SP(cpu)  = p[1] * 256 + p[0]; p += 2;
             PC(cpu)  = p[1] * 256 + p[0]; p += 2;
-            IR(cpu)  = p[1] * 256 + p[0]; p += 2;
+            I(cpu)   = *p++;
+            R(cpu)   = *p++;
 
             IFF1(cpu) = *p++;
             IFF2(cpu) = *p++;
@@ -681,6 +680,7 @@ const char *identify_headerless_disk(const unsigned char *data, size_t size) {
 
 #endif
 
+int rzx_guess(const byte *ptr, int size);
 int guess_v1(const byte *ptr, int size) { // guess required model type for given data
     // ay first
     if( size > 0x08 &&(!memcmp(ptr, "ZXAYEMUL", 8) )) return 128; // @fixme: 129? TurboAY?
@@ -688,11 +688,11 @@ int guess_v1(const byte *ptr, int size) { // guess required model type for given
     // szx
     if( size > 0x08 &&!(memcmp(ptr, "ZXST", 4))) {
         int models[17] = { 16,48,128,200,210,300,300,128|1,0,0,0,0,0,0,0,48,128};
-        return ptr[7] < 17 ? models[ptr[7]] : 0;
+        return ptr[6] < 17 ? models[ptr[6]] : 0; // [4] major, [5] minor, [6] machine, [7] flags
     }
 
     // rzx
-    if( size > 0x04 &&(!memcmp(ptr, "RZX!", 4) )) return 128; // @fixme: parse inner .z80/.sna instead
+    if( size > 0x04 &&(!memcmp(ptr, "RZX!", 4) )) return rzx_guess(ptr, size);
 
     // dsk first
     if( size > 0x08 &&(!memcmp(ptr, "MV - CPC", 8) || !memcmp(ptr, "EXTENDED", 8)) ) return 300;

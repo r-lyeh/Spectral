@@ -68,7 +68,7 @@ struct game_item {
 };
 static struct games {
     int tab, letter, view, view_files, focus, // views are 0: list, 1..3: pictures, from large to small
-        typing, dirty, files_ready, pick; uint64_t when, settled;
+        typing, fresh, dirty, files_ready, pick; uint64_t when, settled;
     char search[64];
     struct game_item *list; int num, cap;
     int selected, scroll;
@@ -89,7 +89,7 @@ static int games_has(const char *text, const char *end, const char *word, int le
 static int games_match_(const char *words, const char *text, const char *end) { // all words have to be found, in any order
     char s[64]; int n = 0; for( ; words[n]; ++n ) s[n] = games_lower((byte)words[n]); s[n] = 0;
     for( char *w = strtok(s, " "); w; w = strtok(NULL, " ") ) {
-        if( !strcmp(w, "xxx") || !strcmp(w, "mia") ) continue; // see below
+        if( !strcmp(w, "xxx") || !strcmp(w, "mia") || !strcmp(w, "rzx") ) continue; // see below
         if( !strcmp(w, "demos") || !strcmp(w, "texts") ) w[4] = 0;
         if( !games_has(text, end, w, strlen(w)) ) return 0;
     }
@@ -104,6 +104,16 @@ static char *games_key(char *text) { // first one found, if any
     for( int k = 0; k < countof(games_keys); ++k ) { char *p = (char*)strstri(text, games_keys[k]); if( p && (!first || p < first) ) first = p; }
     return first;
 }
+static int games_online() { // is there anything of ZXDB to list?
+    return zxdb_loaded() && (ZX_BROWSER || ZX_DEMOS);
+}
+static void games_next_kind() { // games > games and demos > demos
+    if( !ZX_DEMOS ) ZX_DEMOS = 1; else if( ZX_BROWSER ) ZX_BROWSER = 0; else ZX_BROWSER = 1, ZX_DEMOS = 0;
+}
+static const char *games_kind(int next) { // what is listed now, or what is next
+    if( next ) return !ZX_DEMOS ? "games and demos" : ZX_BROWSER ? "only demos" : "only games";
+    return !ZX_DEMOS ? "Only games." : ZX_BROWSER ? "Games and demos." : "Only demos.";
+}
 static int games_match_zxdb(const char *entry) {
     const char *head = strchr(entry, '|'), *end = strstr(entry, "\n/"); // everything but id and downloads
     if( !head ) return 0;
@@ -113,9 +123,12 @@ static int games_match_zxdb(const char *entry) {
     int xxx = !!strstri(G.search, "xxx"), mia = !!strstri(G.search, "mia");
     if( G.tab != TAB_ALL ) { if( (xxx && !is_xxx) || (mia && !is_mia) ) return 0; }
     else if( xxx != is_xxx || (mia ? !is_mia : is_mia && !G.search[0]) ) return 0; // missing ones are listed only when looking for them
-    if( G.tab == TAB_ALL && !ZX_DEMOS && !strstri(G.search, "demo") && !strstri(G.search, "genre:") ) { // they are listed also when looking for them
+    if( strstri(G.search, "rzx") && !strstr(entry, "|63|") ) return 0; // only the ones that have replays
+    if( G.tab == TAB_ALL && !(ZX_BROWSER && ZX_DEMOS) ) {
         const char *genre = zx_field(entry, ZX_GENRE, &len); while( isdigit((byte)*genre) ) ++genre;
-        if( !strncmp(genre, "Demoscene", 9) ) return 0;
+        int is_demo = !strncmp(genre, "Demoscene", 9);
+        if( !is_demo && !ZX_BROWSER ) return 0;
+        if( is_demo && !ZX_DEMOS && !strstri(G.search, "demo") && !strstri(G.search, "genre:") ) return 0; // they are listed also when looking for them
     }
     char words[64]; snprintf(words, sizeof(words), "%s", G.search);
     for( char *key; (key = games_key(words)) != NULL; ) {
@@ -178,7 +191,7 @@ static const char *games_file_title(const char *path) { // also for folders, whi
 }
 static void games_refresh() {
     G.dirty = 0, G.num = 0;
-    if( !zxdb_loaded() || !ZX_BROWSER ) if( G.tab == TAB_ALL || G.tab == TAB_MINE ) G.tab = TAB_FILES;
+    if( !games_online() ) if( G.tab == TAB_ALL || G.tab == TAB_MINE ) G.tab = TAB_FILES;
 
     if( G.tab == TAB_ALL ) {
         // keys are titles, aliases and ids. first letter is enough to go through a small part of them
@@ -229,8 +242,15 @@ static void games_refresh() {
 }
 static void games_go(int tab, int letter, const char *search) { // NULL keeps current search
     G.tab = tab; if( letter ) G.letter = letter;
+    if( !search && (tab == TAB_RECENT || (tab == TAB_FILES && games_key(G.search))) ) search = ""; // list everything played lately. and files have no genres or tags
     if( search ) snprintf(G.search, sizeof(G.search), "%s", search);
     G.selected = G.scroll = 0, G.typing = 0, G.focus = FOCUS_LIST, G.dirty = 1, G.when = 0;
+}
+static int games_escape() { // ESC clears the search first, then goes to the main menu, even if a function key brought us here
+    if( menu_page() != PG_GAMES || menu.fetch ) return 0;
+    if( G.search[0] ) { games_go(G.tab, 0, ""); return 1; }
+    if( menu.depth <= 1 ) { menu_open(PG_ROOT); return 1; }
+    return 0;
 }
 static void games_start() { // first time
     do_once {
@@ -306,7 +326,7 @@ static void games_blank(int x, int y, int w, int h, const char *title, int loadi
 static void menu_page_games() {
     static const char *views[] = { "Pictures", "Smaller", "Smallest", "List" };
     static const char *tabs[] = { IC_LIST " All", LOVE2_STR " Like", IC_CLOCK " Recent", FOLDER_STR " Files" };
-    int catalog = zxdb_loaded() && ZX_BROWSER, H = menu_height();
+    int catalog = games_online(), H = menu_height();
     menu_full(NULL);
 
     // typing
@@ -314,6 +334,7 @@ static void menu_page_games() {
     for( int i = 0; !num_options && !menu.preview; ++i ) {
         int c = key_char(i); if( !c ) break;
         if( key_pressed(TK_CONTROL) ) break;
+        if( G.fresh && (c == '\b' || (c > 32 && c < 127)) ) G.fresh = 0, G.search[len = 0] = 0, typed = 1; // search from last time
         if( c == '\b' ) { if( len ) G.search[--len] = 0, typed = 1; continue; }
         if( c < 32 || c > 126 || (c == ' ' && !(G.typing && len)) ) continue;
         if( len < (int)sizeof(G.search) - 1 && len < 26 ) G.search[len++] = c, G.search[len] = 0, typed = 1;
@@ -327,7 +348,7 @@ static void menu_page_games() {
     menu_print(x, y, menu_white(), SEARCH_STR);
     if( G.search[0] ) {
         menu_print(x + 13, y, menu_white(), menu_fit(va("%s%s", G.search, G.typing && ZXFlashFlag ? "\xe2\x96\x81" : ""), 120));
-        if( menu_inside(x, y-3, 130, 14) ) { mouse_cursor(2); menu_line("Clear the search."); if( menu.click ) games_go(G.tab, 0, ""); }
+        if( menu_inside(x, y-3, 130, 14) ) { mouse_cursor(2); menu_line("Clear the search.|ESC Clear"); if( menu.click ) games_go(G.tab, 0, ""); }
     }
     else menu_print(x + 13, y, menu_gray(), "Type to search");
 
@@ -342,16 +363,21 @@ static void menu_page_games() {
         menu_print(x + 3, y, on ? menu_black() : off ? menu_gray() : menu_white(), tabs[i]);
         if( hover && !off ) {
             mouse_cursor(2);
-            menu_line(i == TAB_ALL ? on ? ZX_DEMOS ? "Games and demos. Click again to hide the demos." : "Click again to list the demos too." : "ZXDB: every game there is." : i == TAB_MINE ? "Games with hearts. Best ones first." : i == TAB_RECENT ? "What you have played lately." : on ? "Click again to choose another folder." : va("Games in %s", ZX_FOLDER));
-            if( menu.click ) { if( on && i == TAB_FILES ) cmdkey = 'SCAN', cmdarg = 0; else if( on && i == TAB_ALL ) ZX_DEMOS ^= 1, games_go(i, 0, NULL); else games_go(i, 0, NULL); }
+            menu_line(i == TAB_ALL ? on ? va("%s Click again: %s.", games_kind(0), games_kind(1)) : "ZXDB: every game there is." : i == TAB_MINE ? "Games with hearts. Best ones first." : i == TAB_RECENT ? "What you have played lately." : on ? "Click again to choose another folder." : va("Games in %s", ZX_FOLDER));
+            if( menu.click ) { if( on && i == TAB_FILES ) cmdkey = 'SCAN', cmdarg = 0; else if( on && i == TAB_ALL ) games_next_kind(), games_go(i, 0, NULL); else games_go(i, 0, NULL); }
         }
+    }
+    if( key_pressed(TK_CONTROL) && !num_options && !menu.preview ) { // as in any browser: CTRL+TAB, CTRL+SHIFT+TAB, CTRL+PGDN, CTRL+PGUP
+        int step = (menu.tab ? key_pressed(TK_SHIFT) ? -1 : 1 : 0) + menu.pgdn - menu.pgup, t = G.tab;
+        if( step ) { do t = (t + step + 4) % 4; while( !catalog && t < TAB_RECENT ); games_go(t, 0, NULL); }
+        menu.tab = menu.pgup = menu.pgdn = 0;
     }
     if( G.focus == FOCUS_TABS ) {
         int step = menu.right - menu.left, t = G.tab;
         if( step ) { do t = (t + step + 4) % 4; while( !catalog && t < TAB_RECENT ); games_go(t, 0, NULL); G.focus = FOCUS_TABS; }
         if( menu.enter && G.tab == TAB_FILES ) cmdkey = 'SCAN', cmdarg = 0, menu.enter = 0;
-        if( menu.enter && G.tab == TAB_ALL ) ZX_DEMOS ^= 1, games_go(TAB_ALL, 0, NULL), G.focus = FOCUS_TABS, menu.enter = 0;
-        menu_line(G.tab == TAB_ALL ? va("%s|ENTER %s demos  " IC_LEFT " \xe2\x86\x92 Change", ZX_DEMOS ? "Games and demos." : "Only games.", ZX_DEMOS ? "Hide" : "Show") : G.tab == TAB_FILES ? va("%s|ENTER Other folder  " IC_LEFT " \xe2\x86\x92 Change", ZX_FOLDER) : "What to list.|" IC_LEFT " \xe2\x86\x92 Change");
+        if( menu.enter && G.tab == TAB_ALL ) games_next_kind(), games_go(TAB_ALL, 0, NULL), G.focus = FOCUS_TABS, menu.enter = 0;
+        menu_line(G.tab == TAB_ALL ? va("%s|ENTER %s  " IC_LEFT " \xe2\x86\x92 Change", games_kind(0), games_kind(1)) : G.tab == TAB_FILES ? va("%s|ENTER Other folder  " IC_LEFT " \xe2\x86\x92 Change", ZX_FOLDER) : "What to list.|" IC_LEFT " \xe2\x86\x92 Change");
         menu.left = menu.right = 0;
     }
 
@@ -545,7 +571,7 @@ static void menu_versions_find() {
     for( int slot = 0; menu_game.tok && slot < countof(menu_game.downloads) && menu_game.downloads[slot] && num_versions < countof(versions); ++slot ) {
         const char *url = zxdb_url(menu_game, va("%d", slot)); if( !url ) continue;
         const char *base = strrchr(url, '/') ? strrchr(url, '/') + 1 : url;
-        // game images only: no wav/mp3/ay/html/pdf/txt/pok/rzx. neither .szx, .slt, microdrives or other disk interfaces, yet
+        // game images only: no wav/mp3/ay/html/pdf/txt/pok. for .rzx see replays_find(). neither .szx, .slt, microdrives or other disk interfaces, yet
         static const char *exts[] = { ".tap.zip",".tzx.zip",".pzx.zip",".dsk.zip",".trd.zip",".scl.zip",".fdi.zip",".mgt.zip",".sna.zip",".z80.zip",".rom.zip" };
         int e = 0; while( e < countof(exts) && !strendi(base, exts[e]) ) ++e;
         if( e == countof(exts) || strstri(base, "(MasterTape)") || strstri(base, "(MasterDisk)") ) continue;
@@ -570,14 +596,33 @@ static void menu_versions_find() {
     for( int i = 0; i < num_versions; ++i ) for( int j = 0; j < num_versions; ++j )
         if( i != j && is_other_side(versions[i].name, versions[j].name) && strcmpi(versions[i].name, versions[j].name) > 0 ) versions[i].other = 1;
 }
+// .rzx: somebody else playing the game, from start to end most of the times
+static struct { int slot; char name[96]; } replays[8]; static int num_replays;
+
+static void replays_find() {
+    num_replays = 0;
+    for( int slot = 0; menu_game.tok && slot < countof(menu_game.downloads) && menu_game.downloads[slot] && num_replays < countof(replays); ++slot ) {
+        const char *d = menu_game.downloads[slot], *bar = strchr(d, '|'), *type = bar ? strchr(bar + 1, '|') : 0;
+        if( !type || atoi(type + 1) != 63 ) continue;
+        const char *base = bar; while( base > d && base[-1] != '/' ) --base;
+        const char *dot = memchr(base, '.', bar - base); if( !dot ) dot = bar;
+        snprintf(replays[num_replays].name, sizeof(replays[0].name), "%s", menu_clean(va("%.*s", (int)(dot - base), base)));
+        replays[num_replays++].slot = slot;
+    }
+}
+static int replay_now(int i) { // is this one running?
+    const char *id = va("#%s#%d", menu_game.ids[0], replays[i].slot); int n = strlen(id);
+    return rzx.mode == RZX_PLAYBACK && ZX_MEDIA && !strncmp(ZX_MEDIA, id, n) && !isdigit((byte)ZX_MEDIA[n]);
+}
 static void menu_game_set(const char *id) { // "123"
     if( menu_game.tok && !strcmp(menu_game.ids[0], id) ) return;
     if( menu_game.tok ) menu_game = zxdb_free(menu_game);
     menu_game = zxdb_search(va("#%s", id), 0);
     menu_versions_find();
+    replays_find();
 }
 static void menu_game_info(int id) { menu_game_set(va("%d", id)); menu_push(PG_GAME); }
-static void menu_game_loaded() { if( ZXDB.ids[0] ) menu_game_set(ZXDB.ids[0]); else if( menu_game.tok ) menu_game = zxdb_free(menu_game), num_versions = 0; }
+static void menu_game_loaded() { if( ZXDB.ids[0] ) menu_game_set(ZXDB.ids[0]); else if( menu_game.tok ) menu_game = zxdb_free(menu_game), num_versions = num_replays = 0; }
 static int menu_game_is_loaded() { return menu_game.tok && ZXDB.ids[0] && !strcmp(ZXDB.ids[0], menu_game.ids[0]); }
 static const char *menu_media_title() { // of whatever is loaded
     if( ZXDB.ids[0] ) return menu_clean(ZXDB.ids[2]);
@@ -929,6 +974,14 @@ static void menu_page_versions() {
     if( shown >= 0 ) menu_side_text(menu_gray(), versions[shown].name);
 }
 
+static void menu_page_replays() {
+    menu_begin("Replays");
+    menu_note(menu_fit(menu_game.tok ? menu_clean(menu_game.ids[2]) : "", MENU_W - 30));
+    for( int i = 0; i < num_replays; ++i )
+        if( menu_row(replay_now(i) ? IC_OK : IC_PLAY, replays[i].name, NULL, "RZX recording. It replaces what is running.|ENTER Watch") ) menu_play(va("#%s#%d", menu_game.ids[0], replays[i].slot), 0);
+    menu_end();
+}
+
 static void menu_fact(const char *name, const char *value, int link) {
     if( !value || !value[0] || menu_side_y > menu_height() - 12 ) return;
     int x = MENU_W + 58, y = menu_side_y, w = _320 - x - 6;
@@ -972,6 +1025,13 @@ static void menu_page_game() {
     if( db && !HAS_("play") ) menu_row_(ROW_OFF, IC_PLAY, "Play", "Not available", -1, "ZXDB knows about it, but nobody shares its tape or disk.");
     else
     if( db ) { if( menu_row(IC_PLAY, "Play", loaded ? "Loaded" : NULL, loaded ? "Again, from the start.|ENTER Play" : "If there are many versions, it asks.|ENTER Play") ) menu_choose(va("%s", menu_game.ids[0]), 0); }
+    int watching = rzx.mode == RZX_PLAYBACK && (loaded || !db);
+    if( watching ) { if( menu_row(JOYSTICK_STR, "Play from here", "Replay", "Stops the replay. Your turn.|ENTER Play") ) RZX_stop(), menu_close(); }
+    if( num_replays && !lobby_playing_together() ) {
+        int many = num_replays > 1;
+        if( menu_row(IC_TV, "Watch a replay", many ? va("%d", num_replays) : NULL, "RZX: see how others play it.|ENTER Watch") ) { if( many ) menu_push(PG_REPLAYS); else menu_play(va("#%s#%d", menu_game.ids[0], replays[0].slot), 0); }
+        if( many ) menu_next(PG_REPLAYS);
+    }
     if( saved ) if( menu_row(DISK_STR, "Continue", NULL, "From your last save.|ENTER Load") ) { char id[16]; snprintf(id, sizeof(id), "%s", menu_game.ids[0]); saves_continue(id); return; }
     if( db ) menu_rule();
     if( HAS_("instr") )  if( menu_row(IC_BOOK, "Instructions", NULL, "How to play.|ENTER Read") ) menu_fetch(FETCH_TEXT);
@@ -986,7 +1046,7 @@ static void menu_page_game() {
     if( HAS_("|23|") || HAS_("ay") ) if( menu_row(IC_MUSIC, "Music", NULL, "AY files. It replaces what is running.|ENTER Play") ) menu_fetch(FETCH_TUNES);
     if( HAS_("mp3") )    if( menu_row(IC_NOTE, "Bonus tracks", play_findvoice('mp3') ? "Playing" : NULL, "MP3 files.|ENTER Open") ) { if( num_tracks && !strcmp(tracks_of, menu_game.ids[0]) ) menu_push(PG_TRACKS); else menu_fetch(FETCH_TRACKS); }
     if( HAS_("mp3") && num_tracks && !strcmp(tracks_of, menu_game.ids[0]) ) menu_next(PG_TRACKS);
-    if( db && menu.row > 1 + saved ) menu_rule();
+    if( db && menu.row > 1 + saved + watching + (num_replays && !lobby_playing_together()) ) menu_rule();
     if( num_versions ) menu_link(DISK_STR, "Other versions", va("%d", num_versions), "Tapes, disks and snapshots.", PG_VERSIONS);
     if( loaded || !db ) if( menu_row(IC_E, "Menus in English", ZX_AUTOLOCALE ? "On" : "Off", "Pokes menu texts. Then restart it.|ENTER Change") ) cmdkey = 'TENG', cmdarg = 0;
     if( db ) if( menu_row(LINK_STR, "Web page", NULL, "Opens spectrumcomputing.co.uk|ENTER Open") ) visit(va("https://spectrumcomputing.co.uk/entry/%s", menu_game.ids[0]));

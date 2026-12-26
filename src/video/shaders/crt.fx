@@ -32,5 +32,5 @@ void fxShader(out vec4 color, in vec2 uv) {
     if(tvline > 0. && tvline < 0.03) color.rgb -= tvline;
 
     /* mix up */
-    color *= edge.x * edge.y;
+    color.rgb *= edge.x * edge.y; /* not alpha, or picture would be seen through the menus */
 }

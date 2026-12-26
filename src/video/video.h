@@ -7,7 +7,9 @@
 // VIDEO_FX_PALTV emulates the PAL signal (composite). it takes 3 passes: picture to signal, signal to picture, and present.
 // VIDEO_SOFT does the same in CPU, which is way slower.
 //
-// video_sprite() puts a small picture on top of everything, in window pixels and with no effects. until told otherwise.
+// on top of the picture there are two layers, in window pixels. both have premultiplied alpha:
+// - video_overlay(): user interface. changes in every frame. it is in the same screen than the picture: with CRT and PAL, it gets crt.fx too
+// - video_sprite(): a small picture, smoothed, with no effects. stays there until told otherwise
 
 #include "video/shaders.h"
 #include "video/3rd_palcrt.h"
@@ -35,23 +37,54 @@ static struct video {
     int tex_w, tex_h;
     SDL_GPUGraphicsPipeline *pal_pipelines[2]; // encode, decode
     SDL_GPUTexture *pal_tex[2];
-    int pal_w, pal_h;
+    SDL_GPUGraphicsPipeline *rf_pipelines[2]; // last pass, and first one (averages)
+    SDL_GPUTexture *rf_tex[2];                // average of previous pictures, and result
+    int rf_ready;                             // there are previous pictures
+    int pal_w, pal_h, pal_timing, pal_odd;
+    int rf, rf_frame, rf_left, rf_top; // see: shaders/rf.fx
 
     // gl
     SDL_GLContext ctx;
     unsigned gl_tex, gl_vao, gl_programs[VIDEO_FX_COUNT];
     unsigned gl_pal_programs[2], gl_pal_tex[2], gl_pal_fbo[2];
+    unsigned gl_rf_program, gl_rf_tex[2], gl_rf_fbo[2];
 
-    // sprite
-    const void *sprite; int sprite_w, sprite_h, sprite_new; float sprite_pos[4];
-    SDL_GPUGraphicsPipeline *sprite_pipeline; SDL_GPUTexture *sprite_tex; SDL_GPUTransferBuffer *sprite_upload;
-    unsigned gl_sprite_tex;
+    // overlay, sprite
+    SDL_GPUGraphicsPipeline *layer_pipeline, *layer_crt;
+    struct video_layer {
+        const void *pixels; int w, h, dirty; float pos[4];
+        SDL_GPUTexture *tex; SDL_GPUTransferBuffer *upload; int tex_w, tex_h; // gpu
+        unsigned gl_tex;
+    } layers[2];
 } video;
+
+enum { VIDEO_OVERLAY, VIDEO_SPRITE };
+
+static bool layer_params(int i, const struct video_params *params, struct video_params *p) { // returns true if this layer has to be drawn with crt.fx
+    bool crt = i == VIDEO_OVERLAY && (video.fx == VIDEO_FX_CRT || video.fx == VIDEO_FX_PALTV);
+    memset(p, 0, sizeof(*p));
+    if( crt ) *p = *params;
+    p->parameters2[0] = 1; // no bloom: it would change alpha
+    if( !crt ) p->parameters2[1] = i == VIDEO_SPRITE;
+    return crt;
+}
 
 // pal passes: size of what they render, given the size of the picture. see shaders/pal_encode.fx
 static void pal_size(int pass, int w, int h, int *W, int *H) {
-    if( pass == 0 ) *W = 922 * w / 384, *H = h; // samples per line, and lines. a real line has 922 samples: wider pictures get more, so they look as sharp
+    // samples per line, and lines. 4 samples per carrier cycle (4.4336 MHz), so 2.5 per pixel in a 128K (7.0938 MHz) and 2.5335 in a 48K (7 MHz)
+    if( pass == 0 ) *W = video.pal_timing == 1 ? w * 5 / 2 : (int)(w * 2.5335f + 0.5f), *H = h;
     else *W = w * 2, *H = h * 2;                // two fields
+}
+
+void video_pal_signal(int timing, int odd) { // timing: 1: spectrum 128K, 2: spectrum 48K. odd: frame is odd. see: shaders/pal_encode.fx
+    if( video.pal_timing != timing ) video.pal_timing = timing, video.pal_w = 0; // textures have another size
+    video.pal_odd = odd && timing == 1; // 311 lines. 48K has 312, an even number
+}
+bool video_pal_rf(int enabled, int left, int top) { // RF look after PAL. left,top: paper area. returns false if it cannot be done
+    enabled = enabled && video.fx == VIDEO_FX_PALTV && (video.api == VIDEO_GPU || video.api == VIDEO_GL);
+    if( !enabled ) video.rf_ready = 0;
+    video.rf_frame++, video.rf_left = left, video.rf_top = top;
+    return video.rf = enabled;
 }
 
 // ----------------------------------------------------------------------------- sdl_gpu
@@ -68,6 +101,7 @@ static SDL_GPUShader *gpu_shader(const char *name, int is_vertex) {
     else if( !strcmp(name, "crt") ) { PICK(crt_frag) }
     else if( !strcmp(name, "pal_encode") ) { PICK(pal_encode_frag) }
     else if( !strcmp(name, "pal_decode") ) { PICK(pal_decode_frag) }
+    else if( !strcmp(name, "rf") )  { PICK(rf_frag) }
     else                            { PICK(plain_frag) }
     #undef PICK
     #undef BLOB
@@ -83,7 +117,13 @@ static SDL_GPUGraphicsPipeline *gpu_pipeline(const char *name, SDL_GPUTextureFor
     if( vs && fs ) {
         SDL_GPUColorTargetDescription target = {0};
         target.format = format;
-        if( blend ) { // premultiplied alpha
+        if( blend == 2 ) { // average
+            target.blend_state.enable_blend = true;
+            target.blend_state.color_blend_op = target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+            target.blend_state.src_color_blendfactor = target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_CONSTANT_COLOR; // 0.5
+            target.blend_state.dst_color_blendfactor = target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_CONSTANT_COLOR;
+        }
+        else if( blend ) { // premultiplied alpha
             target.blend_state.enable_blend = true;
             target.blend_state.color_blend_op = target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
             target.blend_state.src_color_blendfactor = target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
@@ -110,10 +150,15 @@ static void gpu_close() {
     for( int i = 0; i < 2; ++i ) {
         if( video.pal_pipelines[i] ) SDL_ReleaseGPUGraphicsPipeline(video.dev, video.pal_pipelines[i]);
         if( video.pal_tex[i] ) SDL_ReleaseGPUTexture(video.dev, video.pal_tex[i]);
+        if( video.rf_pipelines[i] ) SDL_ReleaseGPUGraphicsPipeline(video.dev, video.rf_pipelines[i]);
+        if( video.rf_tex[i] ) SDL_ReleaseGPUTexture(video.dev, video.rf_tex[i]);
     }
-    if( video.sprite_pipeline ) SDL_ReleaseGPUGraphicsPipeline(video.dev, video.sprite_pipeline);
-    if( video.sprite_tex ) SDL_ReleaseGPUTexture(video.dev, video.sprite_tex);
-    if( video.sprite_upload ) SDL_ReleaseGPUTransferBuffer(video.dev, video.sprite_upload);
+    if( video.layer_pipeline ) SDL_ReleaseGPUGraphicsPipeline(video.dev, video.layer_pipeline);
+    if( video.layer_crt ) SDL_ReleaseGPUGraphicsPipeline(video.dev, video.layer_crt);
+    for( int i = 0; i < 2; ++i ) {
+        if( video.layers[i].tex ) SDL_ReleaseGPUTexture(video.dev, video.layers[i].tex);
+        if( video.layers[i].upload ) SDL_ReleaseGPUTransferBuffer(video.dev, video.layers[i].upload);
+    }
     if( video.tex ) SDL_ReleaseGPUTexture(video.dev, video.tex);
     if( video.upload ) SDL_ReleaseGPUTransferBuffer(video.dev, video.upload);
     if( video.sampler ) SDL_ReleaseGPUSampler(video.dev, video.sampler);
@@ -148,7 +193,10 @@ static bool gpu_open() {
     video.pipelines[VIDEO_FX_CRT] = gpu_pipeline("crt", screen, 0);
     video.pal_pipelines[0] = gpu_pipeline("pal_encode", SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT, 0);
     video.pal_pipelines[1] = gpu_pipeline("pal_decode", SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 0);
-    video.sprite_pipeline = gpu_pipeline("plain", screen, 1);
+    video.rf_pipelines[0] = gpu_pipeline("rf", SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 0);
+    video.rf_pipelines[1] = gpu_pipeline("rf", SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 2);
+    video.layer_pipeline = gpu_pipeline("plain", screen, 1);
+    video.layer_crt = gpu_pipeline("crt", screen, 1);
     if( video.sampler && video.pipelines[VIDEO_FX_PLAIN] && video.pipelines[VIDEO_FX_CRT] ) return true;
 
     gpu_close();
@@ -159,11 +207,12 @@ static void gpu_draw(SDL_GPUCommandBuffer *cmd, SDL_GPUGraphicsPipeline *pipelin
     SDL_GPUColorTargetInfo target = {0};
     target.texture = to;
     target.clear_color = (SDL_FColor){ params->background[0], params->background[1], params->background[2], 1 };
-    target.load_op = pipeline == video.sprite_pipeline ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR;
+    target.load_op = pipeline == video.layer_pipeline || pipeline == video.layer_crt || pipeline == video.rf_pipelines[1] ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR;
     target.store_op = SDL_GPU_STOREOP_STORE;
     target.cycle = to == video.pal_tex[0] || to == video.pal_tex[1];
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &target, 1, NULL);
     SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    SDL_SetGPUBlendConstants(pass, (SDL_FColor){ 0.5f, 0.5f, 0.5f, 0.5f });
     SDL_GPUTextureSamplerBinding bind = {0}; bind.texture = from; bind.sampler = video.sampler;
     SDL_BindGPUFragmentSamplers(pass, 0, &bind, 1);
     SDL_PushGPUVertexUniformData(cmd, 0, rect, sizeof(float) * 4);
@@ -184,30 +233,46 @@ static bool gpu_pal_ready(int w, int h) { // intermediate textures
             tex.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
             tex.width = W, tex.height = H, tex.layer_count_or_depth = 1, tex.num_levels = 1;
             video.pal_tex[i] = SDL_CreateGPUTexture(video.dev, &tex);
+            if( i ) for( int k = 0; k < 2; ++k ) {
+                if( video.rf_tex[k] ) SDL_ReleaseGPUTexture(video.dev, video.rf_tex[k]);
+                video.rf_tex[k] = SDL_CreateGPUTexture(video.dev, &tex);
+            }
         }
+        video.rf_ready = 0;
         video.pal_w = w, video.pal_h = h;
     }
     return video.pal_tex[0] && video.pal_tex[1];
 }
 
-static void gpu_present(const void *pixels, int w, int h, const float rect[4], const struct video_params *params) {
-    if( w != video.tex_w || h != video.tex_h ) {
-        if( video.tex ) SDL_ReleaseGPUTexture(video.dev, video.tex);
-        if( video.upload ) SDL_ReleaseGPUTransferBuffer(video.dev, video.upload);
-        SDL_GPUTextureCreateInfo tex = {0};
-        tex.type = SDL_GPU_TEXTURETYPE_2D;
-        tex.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-        tex.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
-        tex.width = w, tex.height = h, tex.layer_count_or_depth = 1, tex.num_levels = 1;
-        video.tex = SDL_CreateGPUTexture(video.dev, &tex);
+static bool gpu_upload(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture **tex, SDL_GPUTransferBuffer **upload, int *tex_w, int *tex_h, const void *pixels, int w, int h) {
+    if( w != *tex_w || h != *tex_h ) {
+        if( *tex ) SDL_ReleaseGPUTexture(video.dev, *tex);
+        if( *upload ) SDL_ReleaseGPUTransferBuffer(video.dev, *upload);
+        SDL_GPUTextureCreateInfo info = {0};
+        info.type = SDL_GPU_TEXTURETYPE_2D;
+        info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        info.width = w, info.height = h, info.layer_count_or_depth = 1, info.num_levels = 1;
+        *tex = SDL_CreateGPUTexture(video.dev, &info);
         SDL_GPUTransferBufferCreateInfo buf = {0};
         buf.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
         buf.size = w * h * 4;
-        video.upload = SDL_CreateGPUTransferBuffer(video.dev, &buf);
-        video.tex_w = w, video.tex_h = h;
+        *upload = SDL_CreateGPUTransferBuffer(video.dev, &buf);
+        *tex_w = w, *tex_h = h;
     }
-    if( !video.tex || !video.upload ) { video.tex_w = video.tex_h = 0; return; }
+    void *map = *tex && *upload ? SDL_MapGPUTransferBuffer(video.dev, *upload, true) : NULL;
+    if( !map ) { *tex_w = *tex_h = 0; return false; }
+    memcpy(map, pixels, w * h * 4), SDL_UnmapGPUTransferBuffer(video.dev, *upload);
 
+    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureTransferInfo src = {0}; src.transfer_buffer = *upload; src.pixels_per_row = w; src.rows_per_layer = h;
+    SDL_GPUTextureRegion dst = {0}; dst.texture = *tex; dst.w = w, dst.h = h, dst.d = 1;
+    SDL_UploadToGPUTexture(copy, &src, &dst, true);
+    SDL_EndGPUCopyPass(copy);
+    return true;
+}
+
+static void gpu_present(const void *pixels, int w, int h, const float rect[4], const struct video_params *params) {
     SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(video.dev);
     if( !cmd ) return;
 
@@ -215,51 +280,34 @@ static void gpu_present(const void *pixels, int w, int h, const float rect[4], c
     SDL_GPUTexture *screen = NULL;
     if( !SDL_AcquireGPUSwapchainTexture(cmd, video.win, &screen, NULL, NULL) || !screen ) { SDL_SubmitGPUCommandBuffer(cmd); return; }
 
-    // sprite is uploaded only when it changes
-    if( video.sprite && video.sprite_new && video.sprite_pipeline ) {
-        if( video.sprite_tex ) SDL_ReleaseGPUTexture(video.dev, video.sprite_tex);
-        if( video.sprite_upload ) SDL_ReleaseGPUTransferBuffer(video.dev, video.sprite_upload);
-        SDL_GPUTextureCreateInfo tex = {0};
-        tex.type = SDL_GPU_TEXTURETYPE_2D, tex.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, tex.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
-        tex.width = video.sprite_w, tex.height = video.sprite_h, tex.layer_count_or_depth = 1, tex.num_levels = 1;
-        video.sprite_tex = SDL_CreateGPUTexture(video.dev, &tex);
-        SDL_GPUTransferBufferCreateInfo buf = {0};
-        buf.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, buf.size = video.sprite_w * video.sprite_h * 4;
-        video.sprite_upload = SDL_CreateGPUTransferBuffer(video.dev, &buf);
-        void *to = video.sprite_tex && video.sprite_upload ? SDL_MapGPUTransferBuffer(video.dev, video.sprite_upload, false) : NULL;
-        if( to ) {
-            memcpy(to, video.sprite, buf.size), SDL_UnmapGPUTransferBuffer(video.dev, video.sprite_upload);
-            SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
-            SDL_GPUTextureTransferInfo src = {0}; src.transfer_buffer = video.sprite_upload; src.pixels_per_row = video.sprite_w; src.rows_per_layer = video.sprite_h;
-            SDL_GPUTextureRegion dst = {0}; dst.texture = video.sprite_tex; dst.w = video.sprite_w, dst.h = video.sprite_h, dst.d = 1;
-            SDL_UploadToGPUTexture(copy, &src, &dst, false);
-            SDL_EndGPUCopyPass(copy);
-            video.sprite_new = 0;
-        }
+    if( !gpu_upload(cmd, &video.tex, &video.upload, &video.tex_w, &video.tex_h, pixels, w, h) ) { SDL_SubmitGPUCommandBuffer(cmd); return; }
+    for( int i = 0; i < 2; ++i ) { // uploaded only when they change
+        struct video_layer *l = &video.layers[i];
+        if( l->pixels && l->dirty ) l->dirty = !gpu_upload(cmd, &l->tex, &l->upload, &l->tex_w, &l->tex_h, l->pixels, l->w, l->h);
     }
-
-    void *map = SDL_MapGPUTransferBuffer(video.dev, video.upload, true);
-    if( map ) memcpy(map, pixels, w * h * 4), SDL_UnmapGPUTransferBuffer(video.dev, video.upload);
-
-    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
-    SDL_GPUTextureTransferInfo src = {0}; src.transfer_buffer = video.upload; src.pixels_per_row = w; src.rows_per_layer = h;
-    SDL_GPUTextureRegion dst = {0}; dst.texture = video.tex; dst.w = w, dst.h = h, dst.d = 1;
-    SDL_UploadToGPUTexture(copy, &src, &dst, true);
-    SDL_EndGPUCopyPass(copy);
 
     SDL_GPUTexture *from = video.tex;
     struct video_params last = *params;
     if( video.fx == VIDEO_FX_PALTV && gpu_pal_ready(w, h) ) for( int i = 0; i < 2; ++i ) {
         const float all[4] = { -1, 1, 1, -1 };
         int W, H; pal_size(i, w, h, &W, &H);
-        struct video_params p = *params; p.parameters2[2] = W, p.parameters2[3] = H;
+        struct video_params p = *params; p.parameters[2] = video.pal_odd, p.parameters2[2] = W, p.parameters2[3] = video.pal_timing;
         gpu_draw(cmd, video.pal_pipelines[i], from, video.pal_tex[i], all, &p);
         from = video.pal_tex[i], last.parameters2[1] = 0.7f / 0.9f; // smooth. see: crt.fx
+        if( i && video.rf && video.rf_pipelines[0] && video.rf_pipelines[1] && video.rf_tex[0] && video.rf_tex[1] ) {
+            struct video_params q = {{ video.rf_left, video.rf_top, video.rf_frame }};
+            gpu_draw(cmd, video.rf_pipelines[!!video.rf_ready], from, video.rf_tex[0], all, &q);
+            q.parameters2[3] = 1;
+            gpu_draw(cmd, video.rf_pipelines[0], video.rf_tex[0], video.rf_tex[1], all, &q);
+            from = video.rf_tex[1], video.rf_ready = 1;
+        }
     }
     gpu_draw(cmd, video.pipelines[video.fx], from, screen, rect, &last);
-    if( video.sprite && video.sprite_tex && !video.sprite_new ) {
-        struct video_params p = {0}; p.parameters2[0] = p.parameters2[1] = 1;
-        gpu_draw(cmd, video.sprite_pipeline, video.sprite_tex, screen, video.sprite_pos, &p);
+    for( int i = 0; i < 2; ++i ) {
+        struct video_layer *l = &video.layers[i];
+        if( !l->pixels || l->dirty || !video.layer_pipeline ) continue;
+        struct video_params p;
+        gpu_draw(cmd, layer_params(i, params, &p) && video.layer_crt ? video.layer_crt : video.layer_pipeline, l->tex, screen, l->pos, &p);
     }
     SDL_SubmitGPUCommandBuffer(cmd);
 }
@@ -272,6 +320,7 @@ static void gpu_present(const void *pixels, int w, int h, const float rect[4], c
     X(void,     BindFramebuffer,    (GLenum,GLuint)) \
     X(void,     BindTexture,        (GLenum,GLuint)) \
     X(void,     BindVertexArray,    (GLuint)) \
+    X(void,     BlendColor,         (GLfloat,GLfloat,GLfloat,GLfloat)) \
     X(void,     BlendFunc,          (GLenum,GLenum)) \
     X(void,     Clear,              (GLbitfield)) \
     X(void,     ClearColor,         (GLfloat,GLfloat,GLfloat,GLfloat)) \
@@ -370,11 +419,14 @@ static bool gl_open() {
         gl.GenTextures(1, &video.gl_tex);
         gl.GenTextures(2, video.gl_pal_tex);
         gl.GenFramebuffers(2, video.gl_pal_fbo);
+        gl.GenTextures(2, video.gl_rf_tex);
+        gl.GenFramebuffers(2, video.gl_rf_fbo);
         video.gl_programs[VIDEO_FX_PLAIN] = gl_program(plain_fx);
         video.gl_programs[VIDEO_FX_PALTV] = // same screen, but signal gets there in another way
         video.gl_programs[VIDEO_FX_CRT] = gl_program(crt_fx);
         video.gl_pal_programs[0] = gl_program(pal_encode_fx);
         video.gl_pal_programs[1] = gl_program(pal_decode_fx);
+        video.gl_rf_program = gl_program(rf_fx);
         ok = video.gl_programs[VIDEO_FX_PLAIN] && video.gl_programs[VIDEO_FX_CRT];
     }
     if( !ok ) gl_close();
@@ -415,13 +467,33 @@ static void gl_present(const void *pixels, int w, int h, const float rect[4], co
             gl_texture(video.gl_pal_tex[i], i ? GL_RGBA8 : GL_RG16F, W, H, i ? GL_RGBA : GL_RG, i ? GL_UNSIGNED_BYTE : GL_FLOAT, NULL);
             gl.BindFramebuffer(GL_FRAMEBUFFER, video.gl_pal_fbo[i]);
             gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, video.gl_pal_tex[i], 0);
-            if( i ) video.pal_w = w, video.pal_h = h;
+            if( i ) for( int k = 0; k < 2; ++k ) {
+                gl_texture(video.gl_rf_tex[k], GL_RGBA8, W, H, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+                gl.BindFramebuffer(GL_FRAMEBUFFER, video.gl_rf_fbo[k]);
+                gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, video.gl_rf_tex[k], 0);
+            }
+            if( i ) video.pal_w = w, video.pal_h = h, video.rf_ready = 0;
         }
-        struct video_params p = *params; p.parameters2[2] = W, p.parameters2[3] = H;
+        struct video_params p = *params; p.parameters[2] = video.pal_odd, p.parameters2[2] = W, p.parameters2[3] = video.pal_timing;
         gl.BindFramebuffer(GL_FRAMEBUFFER, video.gl_pal_fbo[i]);
         gl.Viewport(0, 0, W, H);
         gl_draw(video.gl_pal_programs[i], from, all, &p);
         from = video.gl_pal_tex[i], last.parameters2[1] = 0.7f / 0.9f; // smooth. see: crt.fx
+        if( i && video.rf && video.gl_rf_program ) {
+            struct video_params q = {{ video.rf_left, video.rf_top, video.rf_frame }};
+            gl.BindFramebuffer(GL_FRAMEBUFFER, video.gl_rf_fbo[0]);
+            if( video.rf_ready ) {
+                gl.Enable(GL_BLEND);
+                gl.BlendColor(0.5f, 0.5f, 0.5f, 0.5f);
+                gl.BlendFunc(0x8001/*GL_CONSTANT_COLOR*/, 0x8002/*GL_ONE_MINUS_CONSTANT_COLOR*/);
+            }
+            gl_draw(video.gl_rf_program, from, all, &q);
+            gl.Disable(GL_BLEND);
+            q.parameters2[3] = 1;
+            gl.BindFramebuffer(GL_FRAMEBUFFER, video.gl_rf_fbo[1]);
+            gl_draw(video.gl_rf_program, video.gl_rf_tex[0], all, &q);
+            from = video.gl_rf_tex[1], video.rf_ready = 1;
+        }
     }
 
     gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -429,13 +501,15 @@ static void gl_present(const void *pixels, int w, int h, const float rect[4], co
     gl.ClearColor(params->background[0], params->background[1], params->background[2], 1);
     gl.Clear(GL_COLOR_BUFFER_BIT);
     gl_draw(video.gl_programs[video.fx], from, rect, &last);
-    if( video.sprite ) {
-        struct video_params p = {0}; p.parameters2[0] = p.parameters2[1] = 1;
-        if( !video.gl_sprite_tex ) gl.GenTextures(1, &video.gl_sprite_tex), video.sprite_new = 1;
-        if( video.sprite_new ) gl_texture(video.gl_sprite_tex, GL_RGBA8, video.sprite_w, video.sprite_h, GL_RGBA, GL_UNSIGNED_BYTE, video.sprite), video.sprite_new = 0;
+    for( int i = 0; i < 2; ++i ) {
+        struct video_layer *l = &video.layers[i];
+        if( !l->pixels ) continue;
+        struct video_params p; bool crt = layer_params(i, params, &p);
+        if( !l->gl_tex ) gl.GenTextures(1, &l->gl_tex), l->dirty = 1;
+        if( l->dirty ) gl_texture(l->gl_tex, GL_RGBA8, l->w, l->h, GL_RGBA, GL_UNSIGNED_BYTE, l->pixels), l->dirty = 0;
         gl.Enable(GL_BLEND);
         gl.BlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-        gl_draw(video.gl_programs[VIDEO_FX_PLAIN], video.gl_sprite_tex, video.sprite_pos, &p);
+        gl_draw(video.gl_programs[crt ? VIDEO_FX_CRT : VIDEO_FX_PLAIN], l->gl_tex, l->pos, &p);
         gl.Disable(GL_BLEND);
     }
     SDL_GL_SwapWindow(video.win);
@@ -448,19 +522,21 @@ static void soft_present(const void *pixels, int w, int h, const float rect[4], 
     SDL_Surface *image = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, (void*)pixels, w * 4);
     if( screen && image ) {
         SDL_Rect r;
-        r.x = (rect[0] + 1) * 0.5f * screen->w + 0.5f, r.w = (rect[2] - rect[0]) * 0.5f * screen->w + 0.5f;
-        r.y = (1 - rect[1]) * 0.5f * screen->h + 0.5f, r.h = (rect[1] - rect[3]) * 0.5f * screen->h + 0.5f;
+        r.x = floorf((rect[0] + 1) * 0.5f * screen->w + 0.5f), r.w = (rect[2] - rect[0]) * 0.5f * screen->w + 0.5f;
+        r.y = floorf((1 - rect[1]) * 0.5f * screen->h + 0.5f), r.h = (rect[1] - rect[3]) * 0.5f * screen->h + 0.5f;
         SDL_SetSurfaceBlendMode(image, SDL_BLENDMODE_NONE);
         SDL_ClearSurface(screen, params->background[0], params->background[1], params->background[2], 1);
         SDL_BlitSurfaceScaled(image, NULL, screen, &r, SDL_SCALEMODE_NEAREST);
-        SDL_Surface *sprite = video.sprite ? SDL_CreateSurfaceFrom(video.sprite_w, video.sprite_h, SDL_PIXELFORMAT_RGBA32, (void*)video.sprite, video.sprite_w * 4) : NULL;
-        if( sprite ) {
-            const float *p = video.sprite_pos;
+        for( int i = 0; i < 2; ++i ) {
+            struct video_layer *l = &video.layers[i];
+            SDL_Surface *layer = l->pixels ? SDL_CreateSurfaceFrom(l->w, l->h, SDL_PIXELFORMAT_RGBA32, (void*)l->pixels, l->w * 4) : NULL;
+            if( !layer ) continue;
+            const float *p = l->pos;
             r.x = (p[0] + 1) * 0.5f * screen->w + 0.5f, r.w = (p[2] - p[0]) * 0.5f * screen->w + 0.5f;
             r.y = (1 - p[1]) * 0.5f * screen->h + 0.5f, r.h = (p[1] - p[3]) * 0.5f * screen->h + 0.5f;
-            SDL_SetSurfaceBlendMode(sprite, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
-            SDL_BlitSurfaceScaled(sprite, NULL, screen, &r, SDL_SCALEMODE_LINEAR);
-            SDL_DestroySurface(sprite);
+            SDL_SetSurfaceBlendMode(layer, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+            SDL_BlitSurfaceScaled(layer, NULL, screen, &r, i == VIDEO_SPRITE ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+            SDL_DestroySurface(layer);
         }
         SDL_UpdateWindowSurface(video.win);
     }
@@ -599,15 +675,19 @@ void video_present(const void *pixels, int w, int h, const int pos[4], struct vi
     if( video.api == VIDEO_SOFT ) soft_present(pixels, w, h, rect, &params);
 }
 
-void video_sprite(const void *pixels, int w, int h, float left, float top, float right, float bottom) { // see top of this file
+static void video_layer(int i, const void *pixels, int w, int h, float left, float top, float right, float bottom) {
+    struct video_layer *l = &video.layers[i];
     int win_w, win_h;
-    if( !pixels || !video.win || !SDL_GetWindowSizeInPixels(video.win, &win_w, &win_h) || win_w <= 0 || win_h <= 0 ) { video.sprite = NULL; return; }
-    static const void *last; // a different size means another picture
-    if( last != pixels || video.sprite_w != w || video.sprite_h != h ) last = pixels, video.sprite_new = 1;
-    video.sprite = pixels, video.sprite_w = w, video.sprite_h = h;
-    video.sprite_pos[0] = left  * 2 / win_w - 1, video.sprite_pos[1] = 1 - top    * 2 / win_h;
-    video.sprite_pos[2] = right * 2 / win_w - 1, video.sprite_pos[3] = 1 - bottom * 2 / win_h;
+    if( !pixels || !video.win || !SDL_GetWindowSizeInPixels(video.win, &win_w, &win_h) || win_w <= 0 || win_h <= 0 ) { l->pixels = NULL; return; }
+    if( l->pixels != pixels || l->w != w || l->h != h || i == VIDEO_OVERLAY ) l->dirty = 1;
+    l->pixels = pixels, l->w = w, l->h = h;
+    l->pos[0] = left  * 2 / win_w - 1, l->pos[1] = 1 - top    * 2 / win_h;
+    l->pos[2] = right * 2 / win_w - 1, l->pos[3] = 1 - bottom * 2 / win_h;
 }
+
+// see top of this file
+void video_overlay(const void *pixels, int w, int h, float left, float top, float right, float bottom) { video_layer(VIDEO_OVERLAY, pixels, w, h, left, top, right, bottom); }
+void video_sprite(const void *pixels, int w, int h, float left, float top, float right, float bottom) { video_layer(VIDEO_SPRITE, pixels, w, h, left, top, right, bottom); }
 
 void video_unwarp(float *u, float *v) { // screen position [0..1] to bitmap position [0..1]. undoes distortion of current effect
     if( (video.fx != VIDEO_FX_CRT && video.fx != VIDEO_FX_PALTV) || video.api == VIDEO_SOFT ) return;

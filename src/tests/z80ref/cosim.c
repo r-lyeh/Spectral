@@ -65,8 +65,9 @@ byte zx_mem_peek(word a) { return mem[1][a]; }
 byte zx_mem_fetch(word a) { put(1,'M',a,mem[1][a]); return mem[1][a]; }
 byte zx_mem_read(word a) { put(1,'R',a,mem[1][a]); return mem[1][a]; }
 void zx_mem_write(word a, byte v) { put(1,'W',a,v); mem[1][a] = v; }
-byte inport(word p) { byte v = p * 7 + (p >> 8); put(1,'I',p,v); return v; }
-void outport(word p, byte v) { put(1,'O',p,v); }
+byte inport(word p) { byte v = p * 7 + (p >> 8); --now, put(1,'I',p,v), ++now; return v; } // we sample ports 1 T-state later than ref
+int ula_snows(byte i) { return 0; }
+void outport(word p, byte v) { ++now, put(1,'O',p,v), --now; } // and write them 1 T-state earlier
 #include "zx/zx_cpu.h"
 
 static byte ack(void *_, uint16_t pc) { int_line = 0; return cpu_cb_int(_, pc); }

@@ -13,7 +13,7 @@ int pick_palette_colors(Tigr *app, unsigned* pal16) {
     static int selected1 = -1, selected2 = -1;
 
     // draw colors
-    int _16 = _240 / countof(ZXPalettes); // ZX_ZOOM == 0 || ZX_ZOOM == 1 ? 16 : ZX_ZOOM == 1 ? 8 : 4; 
+    int _16 = _240 / countof(ZXPalettes);
     int paloffx = _16 * 3;
     int inside = 0;
     int howmany = _240 / _16; if(howmany > countof(ZXPalettes)) howmany = countof(ZXPalettes);
@@ -190,7 +190,7 @@ int draw_palettes(Tigr *app) {
 
 // [ref] https://www.youtube.com/watch?v=GN_vPGQ4BNM (how to)
 
-void lenslok(Tigr *dest, Tigr *src, int offX, int offY) {
+void lenslok(Tigr *dest, Tigr *src) {
     // Based on LensKey - a Lenslok Emulator
     // (c) 2002-2008 Simon Owen <simon@simonowen.com>
     // https://simonowen.com/spectrum/lenskey/
@@ -226,7 +226,7 @@ void lenslok(Tigr *dest, Tigr *src, int offX, int offY) {
 
     // Positioning
     int orgX = mouse().x, orgY = mouse().y;
-    int dstX = orgX, dstY = orgY, srcX = dstX + offX, srcY = dstY + offY;
+    int dstX = orgX, dstY = orgY, srcX = mouse().px, srcY = mouse().py;
 
     // Iterate all lenslok devices, arranged in 3x3 grid
     for( int i = 0; i < countof(game); ++i ) {

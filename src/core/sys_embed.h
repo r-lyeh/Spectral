@@ -6,7 +6,7 @@
 char *embedded(unsigned id, int *length) {
     static int binlen = 0;
     static char *bin = 0;
-    if(!bin) bin = readfile(__argv[0], (int*)&binlen);
+    if(!bin) bin = readfile(exefile(), (int*)&binlen);
     if(!bin) fprintf(stderr, "cannot read argv[0]\n"), exit(-1);
 
     // find num embedded medias.
