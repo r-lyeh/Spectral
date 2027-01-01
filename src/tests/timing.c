@@ -22,6 +22,7 @@ static int run(int T, word pc, int a, int b) { // runs opcode `a b` at given T-s
     cpu.iff1 = 0, zx_cpu_jump(pc);
     uint64_t now = ticks;
     zx_cpu_step();
+    zx_settle();
     return ticks - now;
 }
 
@@ -42,7 +43,8 @@ int main() {
     zx_fb = (rgba*)canvas->pix;
     ZX_TURBOROM = 0, do_audio = 0;
 
-    for( int m = 0; m < 4; ++m ) {
+    for( int n = 0; n < 4+3; ++n ) { // early timings, then late ones. +2A/+3 have no late ones
+        int m = n & 3, late = ZX_LATE = n > 3;
         ZX = t[m].model, ZX_PENTAGON = 0, boot(ZX, 0);
 
         go(0);
@@ -54,7 +56,7 @@ int main() {
         go(t[m].interrupt - 0), check("INT, after last T-state", int_line, 0);
 
         for( int i = -8; i < 24; ++i ) { // first cells of first and last scanlines
-            int stop = i < 0 ? 0 : t[m].pattern[i&7] - '0', T = t[m].contended + i, ula = ZX < 210;
+            int stop = i < 0 ? 0 : t[m].pattern[i&7] - '0', T = t[m].contended + late + i, ula = ZX < 210;
             for( int y = 0; y < 192; y += 191 ) {
                 check("opcode fetch", run(T + y * t[m].line, 0x6000, 0x00, 0) - 4, stop);
                 HL(cpu) = 0x4000, check("memory read", run(T + y * t[m].line - 4, 0x8000, 0x7E, 0) - 7, stop);
@@ -63,18 +65,18 @@ int main() {
                 A(cpu) = 0, check("port FF", run(T + y * t[m].line - 7, 0x8000, 0xDB, 0xFF) - 11, 0);
             }
         }
-        check("right border", run(t[m].contended + 128, 0x6000, 0x00, 0), ZX >= 210 ? 5 : 4); // +2A/+3 complete their last group. see: Timing Test v0.3 in a real +3
+        check("right border", run(t[m].contended + late + 128, 0x6000, 0x00, 0), ZX >= 210 ? 5 : 4); // +2A/+3 complete their last group. see: Timing Test v0.3 in a real +3
 
         for( int i = 0; i < 32; ++i ) RAM_BANK(5)[i] = i + 1, RAM_BANK(5)[6144+i] = i + 101;
         for( int i = -8; t[m].bus && i < 128; ++i ) {
             int cell = i / 8 * 2, bytes[8] = { cell + 1, cell + 101, cell + 2, cell + 102, 255, 255, 255, 255 };
-            A(cpu) = 0, run(t[m].bus + i - 10, 0x8000, 0xDB, 0xFF);
+            A(cpu) = 0, run(t[m].bus + late + i - 10, 0x8000, 0xDB, 0xFF);
             check("floating bus", A(cpu), i < 0 ? 255 : bytes[i&7]);
         }
 
         for( int i = 8; i < 40; ++i ) { // left border, 8 cells
             ZXBorderColor = 0, A(cpu) = 2;
-            run(t[m].pixel - 40 + i - 8 + t[m].line, 0x8000, 0xD3, 0xFE);
+            run(t[m].pixel + late - 40 + i - 8 + t[m].line, 0x8000, 0xD3, 0xFE);
             while( beam.line == ULA_TIMING->TOP - ULA_TIMING->FIRST + 2 && beam.part == 0 ) bus_ctl = BUS_HOLD, zx_tick();
             rgba *line = zx_fb + (ULA_TIMING->OFFSET_Y + 1) * _256;
             int x = 0; while( x < 64 && line[x] != ZXPalette[2] ) x += 8;

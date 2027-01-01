@@ -6,8 +6,10 @@ static const char *menu_models[] = { "16K", "48K", "128K", "+2", "+2A", "+3", "P
 static const int menu_model_ids[] = { 16, 48, 128, 200, 210, 300, 129 };
 static int menu_model_now() { int i = 0; while( i < 6 && menu_model_ids[i] != (ZX|ZX_PENTAGON) ) ++i; return i; }
 
-static const char *menu_tvs[] = { "Flat", "CRT", "PAL", "Shader" };
-static int menu_tv() { return ZX_SHADED ? 3 : CLAMP(ZX_CRT, 0, 2); }
+static const char *menu_tvs[] = { "Flat", "CRT", "PAL", "Pulp", "Glossy", "Comic", "Shader" };
+static const char *menu_tv_lines[] = { "Plain pixels.", "A tube: curved, dark edges, colour fringes.", "Same dots and false colours as this model.", "Printed in a cheap magazine.", "Printed in a good magazine.", "Printed in a comic: pure inks.", "Your own .fx file." };
+static int menu_tv() { return ZX_SHADED ? 6 : CLAMP(ZX_CRT, 0, 5); }
+static int menu_tv_exists(int tv) { return tv == 6 ? !!shader : tv < 3 || ZX_KONAMI; }
 static const char *menu_chips[] = { "Off", "Fast AY", "Accurate YM" };
 static const char *menu_speakers[] = { "Mono", "Stereo ABC", "Stereo ACB" };
 static const char *menu_fires[] = { "Off", "Slow", "Fast", "Faster" };
@@ -38,6 +40,7 @@ static struct { unsigned cmd; const char *icon, *name; } menu_actions[] = { // w
     {'MAPS',IC_MAP,"Map"},               {'SAVE',IC_DOWN,"Save"},               {'RUN', IC_RUN,"Less input lag"},
     {'TV',  IC_TV,"TV look"},            {'MAX', IC_FF,"Fast forward"}     ,    {'LOAD',IC_UP,"Load"},
     {'REC', IC_REC,"Record a video"},    {'FULL',IC_FULL,"Full screen"},        {'PIC', SNAP_STR,"Take a picture"},
+    {'SZX', IC_DOWN,"Save as .szx"},
     {'GAME',FOLDER_STR,"Library"},       {'SAVS',DISK_STR,"Save and load"},     {'TLST',IC_LIST,"Tape and disk"},
     {'PLAY',IC_PLAY,"Play tape"},        {'STOP',IC_STOP,"Stop tape"},          {'PREV',IC_REW,"Previous part"},
     {'NEXT',IC_FF,"Next part"},          {'INSE',FOLDER_STR,"Insert another"},  {'EJEC',EJECT_STR,"Eject"},
@@ -123,7 +126,7 @@ static void menu_report(unsigned cmd) { // function keys: tell what has changed
         break; case 'KL':   t = va("Letters in 48 BASIC: %s", ZX_KLMODE ? "On" : "Off");
         break; case 'TURB': t = va("Turbo ROM: %s", ZX_TURBOROM ? "On" : "Off");
         break; case 'BEEP': t = ZX_BEEPER ? "Beeper: On" : "Beeper: Off";
-        break; case 'FCPU': t = va("Faster Z80: %s", ZX_FASTZ80 ? va("x%d", 1 << ZX_FASTZ80) : "Off");
+        break; case 'FCPU': t = va("Faster Z80: %s", ZX_FASTZ80 == 3 ? "Auto" : ZX_FASTZ80 ? va("x%d", 1 << ZX_FASTZ80) : "Off");
         break; case 'MUTE': t = ZX_MUTE ? "Audio: Off" : "Audio: On";
         break; case 'LENS': t = ZX_LENSLOK ? NULL : "Lenslok helper: Off"; // if on, there is a text already
         break; case 'ZOOM': t = va("Size: %sx%d", ZX_SCALE ? "" : "Auto, ", os.scale_pic);
@@ -140,22 +143,66 @@ static void menu_report(unsigned cmd) { // function keys: tell what has changed
 // ----------------------------------------------------------------------------
 // gamepad buttons
 
+// a game can have its own ones. those are in .Spectral/Gamepads.ini, a line per game: "F/Firelord[1761]/=buttons of each gamepad"
+
+static int pads_game[5][16], pads_own;  // buttons of current game, and if they are in use
+static char pads_key[256];              // current game. see: save_dir()
+#define PADS_INI ".Spectral/Gamepads.ini"
+
+static int pads_any() { return ZXDB.ids[0] || (ZX_MEDIA && ZX_MEDIA[0]); }
+static void pads_use(int own) { pads_own = own, ZX_GAMEPAD_NOW = own ? pads_game : ZX_GAMEPAD; }
+static int pads_mine(const char *line) { // is this line about current game? titles may change, ids do not
+    const char *id = strrchr(pads_key, '['), *eq = strrchr(line, '='); int n = id ? strlen(id) : strlen(pads_key);
+    return eq && eq - line >= n && !strncmp(eq - n, id ? id : pads_key, n) && (id || eq - line == n);
+}
+static void pads_save() { // all the other games stay as they were
+    char *old = readfile(PADS_INI, NULL);
+    for( FILE *fp = fopen(PADS_INI, "wb"); fp; fclose(fp), fp = 0 ) {
+        for( char *s = old; s && *s; ) {
+            int n = strcspn(s, "\r\n"); const char *line = va("%.*s", n, s);
+            if( n && !pads_mine(line) ) fprintf(fp, "%s\n", line);
+            s += n, s += strspn(s, "\r\n");
+        }
+        if( pads_own ) { fprintf(fp, "%s=", pads_key); for( int i = 0; i < 4*16; ++i ) fprintf(fp, "%d%c", pads_game[1+i/16][i%16], i < 63 ? ',' : '\n'); }
+    }
+    free(old);
+}
+void pads_frame() { // looks for the buttons of current game, when it changes
+    if( ZX_PLAYER ) return;
+    const char *key = pads_any() ? save_dir() : ""; if( !strcmp(key, pads_key) ) return;
+    snprintf(pads_key, sizeof(pads_key), "%s", key);
+    memcpy(pads_game, ZX_GAMEPAD, sizeof(pads_game)), pads_use(0);
+    if( !key[0] ) return;
+    char *ini = readfile(PADS_INI, NULL);
+    for( char *s = ini; s && *s; ) {
+        int n = strcspn(s, "\r\n"); const char *line = va("%.*s", n, s), *v = strrchr(line, '=');
+        if( n && pads_mine(line) ) { for( int i = 0; i < 4*16 && v; ++i, v = strchr(v+1, ',') ) pads_game[1+i/16][i%16] = atoi(v+1) & 255; pads_use(1); break; }
+        s += n, s += strspn(s, "\r\n");
+    }
+    free(ini);
+}
+void pads_swap(const char *file) { // exchanges usual buttons with those of this game, if it is the one being played. for standalone games
+    if( pads_own && ZX_MEDIA && !strcmp(va("%s", abspath(file)), abspath(ZX_MEDIA)) )
+        for( int i = 0; i < 4*16; ++i ) { int k = ZX_GAMEPAD[1+i/16][i%16]; ZX_GAMEPAD[1+i/16][i%16] = pads_game[1+i/16][i%16], pads_game[1+i/16][i%16] = k; }
+}
+
 static void menu_page_pad() {
     static int listen = -1; static const char *names[] = { "Left","Right","Up","Down","A","B","X","Y","LB","RB","LT","RT","LS","RS","Back","Start" };
-    int G = CLAMP(ZX_PLAYERNUM, 1, 4), *pad = ZX_GAMEPAD[G], cw = (_320 - 24) / 2, *s = &menu.sel[PG_PAD];
+    int G = CLAMP(ZX_PLAYERNUM, 1, 4), *pad = ZX_GAMEPAD_NOW[G], cw = (_320 - 24) / 2, *s = &menu.sel[PG_PAD];
+    int changed = 0;
     menu_full(va("Gamepad %d", G));
     if( *s >= 16 ) listen = -1;
 
     if( listen >= 0 ) { // next key is for this button
         const char **icons = keyicons(); const char *now = keyboard();
-        for( int i = 32; i < 256; ++i ) if( now[i] && !now[i+256] && icons[i] ) { pad[listen] = i, listen = -1; memset(key_char, 0, sizeof(key_char)); break; }
+        for( int i = 32; i < 256; ++i ) if( now[i] && !now[i+256] && icons[i] ) { pad[listen] = i, listen = -1, changed = 1; memset(key_char, 0, sizeof(key_char)); break; }
         menu.enter = menu.up = menu.down = menu.left = menu.right = menu.del = 0;
         if( menu.press ) listen = -1;
     }
-    else if( *s >= 16 ) { if( menu.up ) *s = *s == 16 ? 7 : 15; else *s = CLAMP(*s + menu.right - menu.left, 16, 17); }
+    else if( *s >= 16 ) { if( menu.up ) *s = *s == 18 ? 15 : 7; else *s = CLAMP(*s + menu.right - menu.left, 16, 18); }
     else if( menu.left | menu.right ) *s = (*s + 8) % 16;
-    else if( menu.down && *s % 8 == 7 ) *s = 16 + *s / 8;
-    else *s = CLAMP(*s + menu.down - menu.up, 0, 17);
+    else if( menu.down && *s % 8 == 7 ) *s = 16 + *s / 8 * 2;
+    else *s = CLAMP(*s + menu.down - menu.up, 0, 18);
 
     unsigned held = gamepad(G) & 0xffff;
     for( int i = 0; i < 16; ++i ) {
@@ -165,19 +212,26 @@ static void menu_page_pad() {
         rgba ink = on ? menu_black() : vk ? menu_white() : menu_gray();
         menu_print(x + 4, y + 5, on ? ink : menu_white(), names[i]); menu_print(x + 52, y + 5, ink, key);
         if( on ) menu_line(listen == i ? va("Press the key that %s should be. TAB is fire.|ESC Leave it", names[i]) : va("Button %s.|ENTER Change  DEL Clear", names[i]));
-        if( on && menu.del ) pad[i] = 0;
+        if( on && menu.del ) pad[i] = 0, changed = 1;
         if( rc ) listen = i;
     }
     menu_pad_listening = listen >= 0;
     tigrFill(ui, MENU_X, 188, _320 - 20, 1, ui_ff);
-    if( menu_button(16, MENU_X, 193, cw - 4, 17, IC_BACK " Back to normal", NULL) ) {
+    int bw = (cw * 2 - 4) / 4; // three buttons. middle one is larger
+    if( menu_button(16, MENU_X, 193, bw - 4, 17, IC_BACK " Normal", NULL) ) {
         static const int normal[16] = {TK_LEFT,TK_RIGHT,TK_UP,TK_DOWN,TK_TAB,TK_UP,TK_TAB,TK_TAB,TK_SPACE,TK_RETURN,0,0,0,0,0,TK_ESCAPE};
-        memcpy(pad, normal, sizeof(normal));
+        memcpy(pad, normal, sizeof(normal)), changed = 1;
     }
-    int next = menu_button(17, MENU_X + cw, 193, cw - 4, 17, JOYSTICK_STR " Next gamepad", NULL) || (menu.tab && !menu_pad_listening);
+    if( menu_button(17, MENU_X + bw, 193, bw * 2 - 4, 17, "Only for this game", pads_own ? "Yes" : "No") ) {
+        if( !pads_any() ) menu_tell("Load a game first.");
+        else pads_use(!pads_own), pads_save();
+    }
+    if( changed && pads_own ) pads_save();
+    int next = menu_button(18, MENU_X + bw * 3, 193, bw, 17, JOYSTICK_STR " Next", NULL) || (menu.tab && !menu_pad_listening);
     if( next ) ZX_PLAYERNUM = G % 4 + 1;
     if( *s == 16 ) menu_line("Buttons as they came.|ENTER Undo");
-    if( *s == 17 ) menu_line("Each one of the 4 has its own buttons.|ENTER Next");
+    if( *s == 17 ) menu_line(!pads_any() ? "Load a game first." : pads_own ? "Changes are only for this game.|ENTER All games" : "Changes are for all games.|ENTER Only this one");
+    if( *s == 18 ) menu_line("Each one of the 4 has its own buttons.|ENTER Next");
     menu_print(MENU_X + 4, 220, menu_gray(), held ? "" : gamepad(G) ? "Press any button to try it." : "This gamepad is not connected.");
 }
 
@@ -193,14 +247,14 @@ static void menu_glitch() { // black snow, as long as reset is pressed
 }
 static void menu_page_machine() {
     static const char *speeds[] = { "50%", "60%", "100%", "120%", "150%", "200%", "400%" }; static const int speed_ids[] = { 50, 60, 100, 120, 150, 200, 400 };
-    static const char *fasts[] = { "Off", "x2", "x4" };
+    static const char *fasts[] = { "Off", "x2", "x4", "Auto" };
     static int model = -1; if( !menu.lazy || model < 0 ) model = menu_model_now();
     menu_begin("Machine");
     int row = menu.row;
     if( menu_pick(IC_MACHINE, "Model", &model, 7, menu_models, "ZX Spectrum model. It restarts.") ) menu_later('MODE', va("%d", menu_model_ids[model]));
     int speed = 0; while( speed < 6 && speed_ids[speed] < ZX_FPSMUL ) ++speed;
     if( menu_pick(IC_SPEED, "Speed", &speed, 7, speeds, "Z80 clock and frame rate.") ) ZX_FPSMUL = speed_ids[speed];
-    menu_pick(IC_RUN, "Faster Z80", &ZX_FASTZ80, 3, fasts, "3.5, 7, 14 MHz. Same frames and music.");
+    menu_pick(IC_RUN, "Faster Z80", &ZX_FASTZ80, 4, fasts, ZX_FASTZ80 == 3 ? "No slowdowns in busy screens." : "Some music gets faster too.");
     menu_forward_row();
     menu_onoff(IC_CLOCK, "Speed counter", &ZX_FPSCOUNTER, "Frames per second, at the top.");
     menu_pick(IC_RUN, "Less input lag", &ZX_RUNAHEAD, 3, menu_lags, "Run-Ahead: x2 and x3 need more CPU.");
@@ -209,6 +263,7 @@ static void menu_page_machine() {
     menu_rule();
     menu_pick(IC_U, "ULA graphics", &ZX_ULAPLUS, 3, menu_ulas, "ULA, ULAplus, or ULAplus ultrawide.");
     menu_onoff(IC_K, "Older keyboard", &issue2, "Issue 2, for a few old games.");
+    menu_onoff(IC_CLOCK, "Warmed up", &ZX_LATE, "Late timings: screen is 1 T-state later.");
     menu_do(FOLDER_STR, "Use my own ROM", NULL, "For this model. Cancel: original one.|ENTER Open", 'ROM', 0);
     menu_rule();
     if( menu.lb && menu_inside(MENU_X, menu.y - menu.scroll[PG_MACHINE], MENU_W - MENU_X - 6, menu.pitch) ) menu_glitch();
@@ -228,7 +283,9 @@ static void menu_page_picture() {
     static const char *sizes[] = { "Auto", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8" }; static int size, size_ui; if( !menu.lazy ) size = CLAMP(ZX_SCALE, 0, 8), size_ui = CLAMP(ZX_SCALEUI, 0, 8);
     int tv = menu_tv(), full = ZX_FULLSCREEN; const char *key = menu_fn_for('FULL');
     menu_begin("Picture");
-    if( menu_pick(IC_TV, "TV", &tv, shader ? 4 : 3, menu_tvs, tv == 2 ? "Same dots and false colours as this model." : "TV mode: flat, CRT, PAL, .fx shader.") ) ZX_SHADED = tv == 3, ZX_CRT = tv == 3 ? 0 : tv, app_apply_shader();
+    const char *names[7]; int ids[7], num = 0, at = 0;
+    for( int i = 0; i < 7; ++i ) if( menu_tv_exists(i) ) { if( i == tv ) at = num; ids[num] = i, names[num++] = menu_tvs[i]; }
+    if( menu_pick(IC_TV, "TV", &at, num, names, menu_tv_lines[tv]) ) tv = ids[at], ZX_SHADED = tv == 6, ZX_CRT = tv == 6 ? 0 : tv, app_apply_shader();
     menu_onoff(IC_STATIC, "Old RF signal", &ZX_RF, "Noise and ghosts of a real 80s TV.");
     menu_bar(IC_BOX, "Blur", &ZX_BLUR, "Softens the pixels.");
     menu_bar(IC_BOX, "Glow", &ZX_BLOOM, "Bloom: bright colours shine.");

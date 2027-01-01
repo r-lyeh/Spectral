@@ -97,7 +97,7 @@ struct beam {
 // 128,+2:     14362         14361             14364
 // +2A,+3:     14365         14361             14367 (guessed)
 // Pentagon:   17985         none              none
-// these are the "early" timings. machines show them until they are warm, then everything in the screen happens 1 T-state later.
+// these are the "early" timings. machines show them until they are warm, then everything in the screen happens 1 T-state later. see: ZX_LATE
 // first pixel here means that `OUT (254),A` changes the border right there if it starts 8 T-states before, or up to 5 T-states before.
 //
 // see: http://www.worldofspectrum.org/faq/reference/48kreference.htm and 128kreference.htm. fuse has same numbers.
@@ -123,6 +123,7 @@ static const struct ula_timing { int TS, XX, FIRST, TOP, BOTTOM, OFFSET_Y; } ula
     // +2A/+3: same frame as 128K, 3 T-states later
     { 228, 28, 1, 63, 56, _24 },
 };
+#define ULA_LATE (ZX_LATE && ZX < 210 && !ZX_PENTAGON) // whole screen is 1 T-state later
 #define ULA_TIMING (&ula_timings[ ZX_PENTAGON ? 2 : ZX >= 210 ? 3 : ZX >= 128 ])
 
 // converts scanline to VRAM offset
@@ -168,8 +169,8 @@ static int beam_next(struct beam *b) { // moves to next segment. returns true if
     b->part = 0;
     if( ++b->line > LAST_LINE ) b->line = 0, b->frames++;
 
-    if( b->line == 0 ) return beam_segment(b, t->TS - t->XX, 0, -1), 1;
-    if( b->line == LAST_LINE ) return beam_segment(b, t->XX, 0, -1), 0;
+    if( b->line == 0 ) return beam_segment(b, t->TS - t->XX + ULA_LATE, 0, -1), 1;
+    if( b->line == LAST_LINE ) return beam_segment(b, t->XX - ULA_LATE, 0, -1), 0;
 
     int y = t->OFFSET_Y + b->line - FIRST_PAPER;
     beam_segment(b, b->line >= FIRST_PAPER && b->line < FIRST_PAPER + 192 ? BORDER_TS : t->TS, 0, y);
@@ -181,9 +182,18 @@ static int beam_is_last(struct beam *b) { // true if this is the last segment of
     return b->line == 1 + t->TOP - t->FIRST + 192 + t->BOTTOM;
 }
 
+int beam_tstates(void) { // T-states since INT. 0 if next frame is about to start
+    zx_settle();
+    const struct ula_timing *t = ULA_TIMING;
+    if( beam.line == 9999 || (beam.left <= 0 && beam_is_last(&beam)) ) return 0;
+    if( beam.line == 0 ) return beam.Ts;
+    return t->TS - t->XX + ULA_LATE + (beam.line - 1) * t->TS + (beam.part > 1 ? BORDER_TS + 128 : beam.part > 0 ? BORDER_TS : 0) + beam.Ts;
+}
+
 static void beam_reset() { // next T-state will be first one of a frame
     memset(&beam, 0, sizeof(beam));
     beam.line = 9999;
+    lazy.owed = lazy.room = 0;
     floating_bus = NULL;
 }
 
@@ -244,6 +254,19 @@ static inline void beam_tick(struct beam *b) { // fetch from VRAM, and draw
     --b->left;
 }
 
+static inline void beam_char(struct beam *b) { // same as 8 x beam_tick(), when b->P is 0 and there is no snow
+    byte *v = VRAM, *fetch = b->fetch;
+    fetch[0] = v[b->pixels++], fetch[1] = v[b->attribs++];
+    fetch[2] = v[b->pixels++], fetch[3] = b->latch = v[b->attribs++];
+    if( b->texture ) {
+        draw_8_pixels( b->texture + 0, ZXPalette, b->pix, &b->pix[_255 + _191 * _256], fetch[0], fetch[1] );
+        draw_8_pixels( b->texture + 8, ZXPalette, b->pix, &b->pix[_255 + _191 * _256], fetch[2], fetch[3] );
+        b->texture += 16;
+    }
+    floating_bus = NULL, b->snow = 0;
+    b->Ts += 8, b->left -= 8;
+}
+
 static int is_contended_addr(word addr) {
     if( (addr & 0xC000) == 0x4000 ) return 1; // equivalent to (addr >= 0x4000 && addr < 0x8000)
     if( (addr & 0xC000) != 0xC000 ) return 0;
@@ -255,7 +278,7 @@ static int is_contended_addr(word addr) {
 }
 
 void ula_latch(word addr, byte value) { // called on every memory access, so be quick
-    if( ZX >= 210 && is_contended_addr(addr) ) beam.latch = value;
+    if( ZX >= 210 && is_contended_addr(addr) ) zx_settle(), beam.latch = value;
 }
 
 static inline int bus_contends() { // true if ULA could stop the CPU during this T-state
@@ -284,7 +307,10 @@ static inline int ula_contends() { // true if CPU clock is stopped during next T
 }
 
 static void zx_ticks_idle(int n) { // n T-states where nothing can stop the CPU
-    if( beam.is_paper ) for( int i = 0; i < n; ++i ) beam_tick(&beam);
+    if( beam.is_paper ) for( int i = 0; i < n; ) {
+        if( beam.P || n - i < 8 ) { beam_tick(&beam), ++i; continue; }
+        beam_char(&beam), i += 8;
+    }
     else {
         if( beam.texture ) // draws when (B&3)==1. see beam_tick()
             for( int i = (beam.B + n + 2) / 4 - (beam.B + 2) / 4; i > 0; --i )
@@ -301,8 +327,9 @@ static void zx_ticks_idle(int n) { // n T-states where nothing can stop the CPU
 // fast z80: everything else runs at usual speed, so frames and AY music last the same. beeper sounds are made by cpu, so they are higher.
 // cpu is never stopped by ULA then. tapes, disks and replays need the real speed.
 static int turbo_ticks; // cpu T-states that machine did not notice yet
+static int zx_turbo_allowed() { return !mic_on && rzx.mode != RZX_PLAYBACK && disk_idle >= 100; }
 int zx_turbo() { // cpu speed: 1, 2 or 4
-    return !ZX_FASTZ80 || mic_on || rzx.mode == RZX_PLAYBACK || disk_idle < 100 ? 1 : 1 << ZX_FASTZ80;
+    return ZX_FASTZ80 % 3 && zx_turbo_allowed() ? 1 << ZX_FASTZ80 : 1;
 }
 static int turbo_skip(int n) { // n cpu T-states. returns how many of them belong to the machine
     int speed = zx_turbo(); if( speed == 1 ) return n;
@@ -310,6 +337,82 @@ static int turbo_skip(int n) { // n cpu T-states. returns how many of them belon
     if( int_counter > 32 / speed ) int_counter = 32 / speed; // INT lasts the same for the cpu, or it would be served twice
     bus_ctl = BUS_HOLD;
     return n / speed;
+}
+
+// auto: games that are late get some extra cpu time, while everything else is stopped. so they do not slow down when there are many things in the screen.
+// - games that wait for next frame: late if they are not waiting at the end of it. see: late_frame()
+// - games that do not wait (exolon): they read keyboard once or twice per loop. late if it takes longer than usual since last time. see: late_loop()
+// if they are late all the time, then it is not late but usual. so each screen has its own pace: 25 fps games are still so.
+enum { LATE_KEYS = 8, LATE_LOG = 32, LATE_RUN = 12 }; // LATE_RUN: times in a row that it is late, until we believe that it is the usual
+static struct late {
+    int every, run, since, waits;      // frames that game needs usually, times in a row that it needed more, frames since it was waiting, and since it waited at all
+    struct { word pc; int pos, run, T[LATE_LOG]; } keys[LATE_KEYS]; // T-states from each place that reads the keyboard until next one
+    int key, usual, buzz;              // current one, its usual T-states (0: unknown), and times that speaker moved
+    int room;                          // T-states that we could add now: a loop never goes more than 1.5x faster for long
+    int next, spk;                     // next in keys[] to be used, and speaker as it was
+    int64_t when;                      // ticks when it was read. extra time counts as well
+} late;
+static int late_extra; // T-states left, while machine is stopped
+extern int late_in;    // address of last keyboard read. 0 if none
+
+static int late_ready(int reset) { // to be called before every instruction. true while game keeps on waiting
+    static struct { word r[8]; int age, span, hits, last; } was;
+    if( reset ) was.age = was.hits = was.last = 0, was.span = 16, was.r[0] = ~PC(cpu);
+    if( cpu.halt_line ) return 1;
+    if( ++was.last > 256 ) was.hits = 0;
+    if( was.r[0] == PC(cpu) && was.r[1] == AF(cpu) && was.r[2] == BC(cpu) && was.r[3] == DE(cpu) && was.r[4] == HL(cpu) &&
+        was.r[5] == IX(cpu) && was.r[6] == IY(cpu) && was.r[7] == SP(cpu) ) ++was.hits, was.last = 0;
+    if( ++was.age >= was.span ) {
+        was.age = 0, was.span = was.span < 256 ? was.span * 2 : 16;
+        was.r[0] = PC(cpu), was.r[1] = AF(cpu), was.r[2] = BC(cpu), was.r[3] = DE(cpu), was.r[4] = HL(cpu);
+        was.r[5] = IX(cpu), was.r[6] = IY(cpu), was.r[7] = SP(cpu);
+    }
+    return was.hits >= 8;
+}
+static int late_run(int T, int keys) { // runs cpu only, until game waits or reads keyboard. T-states at most. returns how many
+    zx_settle();
+    if( !keys ) late_ready(1);
+    int ready = 0;
+    for( late_extra = T, late_in = 0; late_extra > 1 && !ready; ready = keys ? late_in : late_ready(0) ) zx_cpu_step();
+    for( int i = 0; i < 64 && zx_cpu_busy(); ++i ) zx_cpu_step();
+    T -= late_extra, late_extra = 0;
+    late.when -= T;
+    return T;
+}
+static void late_frame(int ready) { // end of frame
+    ++late.since, ++late.waits;
+    late.room += ZX_TS / 2; if( late.room > ZX_TS * 3 ) late.room = ZX_TS * 3;
+    if( !ready && late.since == late.every && !int_line && !zx_int && zx_turbo_allowed() ) {
+        late_run(ZX_TS * 2, 0);
+        if( late_ready(0) ) ready = 1, ++late.since; // it would have been late
+    }
+    if( !ready ) return;
+    int n = late.since; late.since = late.waits = 0;
+    if( n <= late.every || !late.every ) late.every = n, late.run = 0; // as fast as ever
+    else if( ++late.run >= LATE_RUN ) late.every = n, late.run = 0;
+    if( late.every > 4 ) late.every = 0;
+}
+static void late_loop() { // keyboard was read
+    int pc = late_in, T = ticks - late.when; late_in = 0;
+    if( T < 0 ) late.when = ticks; // machine was reset
+    if( T < 8000 ) { if( late.key >= 0 && late.keys[late.key].pc == pc ) return; if( T < 3000 ) return; } // same read
+    if( late.key >= 0 && T < 1000000 && late.buzz < 16 ) {
+        int *v = late.keys[late.key].T, *run = &late.keys[late.key].run;
+        v[late.keys[late.key].pos++ % LATE_LOG] = T;
+        *run = late.usual && T > late.usual * 3 / 2 ? *run + 1 : 0;
+        if( *run >= LATE_RUN ) *run = late.keys[late.key].pos = 0, memset(v, 0, sizeof(late.keys[0].T)); // other screen
+    }
+    int k = 0; while( k < LATE_KEYS && late.keys[k].pc != pc ) ++k;
+    if( k == LATE_KEYS ) { k = late.next++ % LATE_KEYS; memset(&late.keys[k], 0, sizeof(late.keys[k])), late.keys[k].pc = pc; }
+    int num = late.keys[k].pos < LATE_LOG ? late.keys[k].pos : LATE_LOG, best[LATE_LOG];
+    for( int i = 0; i < num; ++i ) { int v = late.keys[k].T[i], j = i; for( ; j > 0 && best[j-1] > v; --j ) best[j] = best[j-1]; best[j] = v; }
+    late.key = k, late.when = ticks, late.buzz = 0, late.usual = num < 8 || best[num / 2] > best[num / 5] * 7 / 4 ? 0 : best[num / 5]; // not the shortest, just a good one. 0 if there is no clear one
+}
+static void late_step() { // before every instruction
+    if( late.spk != spk ) late.spk = spk, ++late.buzz;
+    if( late_in ) late_loop();
+    if( late.usual && late.waits > 50 && late.buzz < 16 && !int_line && !zx_int && (int64_t)ticks - late.when > late.usual && late.room > 8000 && zx_turbo_allowed() )
+        late.room -= late_run(late.room, 1), late.usual = 0;
 }
 
 static void zx_tick_();
@@ -352,16 +455,45 @@ static void zx_tick_() { // 1 CPU T-state, plus all the T-states that the ULA st
     }
 }
 
+void zx_settle() { // runs the T-states that were waiting. see cpu_ticks()
+    int n = lazy.owed, ctl = bus_ctl; lazy.owed = lazy.room = 0;
+    if( n ) bus_ctl = BUS_HOLD, zx_ticks_idle(n), bus_ctl = ctl;
+}
 void zx_ticks(int n) { // same as calling zx_tick() n times
-    zx_ticks_(ZX_FASTZ80 ? turbo_skip(n) : n);
+    zx_settle();
+    if( late_extra > 0 ) { late_extra = late_extra > n ? late_extra - n : 1; return; }
+    if( ZX_FASTZ80 % 3 ) { zx_ticks_(turbo_skip(n)); return; }
+
+    // could they wait?
+    if( !zx_int && fdc.phase != EXEC_PHASE ) {
+        int room = beam.left - 1; // somebody has to see the end of the segment
+        if( int_counter > 0 && room >= int_counter ) room = int_counter - 1;
+        for( int i = 0; i < 4; ++i ) lazy.stops[i] = beam.is_contended && is_contended_addr(i << 14);
+        if( n <= room && !(beam.is_contended && bus_contends()) ) { lazy.owed = n, lazy.room = room - n; return; }
+    }
+    zx_ticks_(n);
 }
 void zx_tick() {
-    if( !ZX_FASTZ80 || turbo_skip(1) ) zx_tick_();
+    zx_settle();
+    if( late_extra > 0 ) { late_extra -= late_extra > 1; return; }
+    if( !(ZX_FASTZ80 % 3) || turbo_skip(1) ) zx_tick_();
 }
 
 #define CLAMP(v, minv, maxv) ((v) < (minv) ? (minv) : (v) > (maxv) ? (maxv) : (v))
 #define REMAP(var, src_min, src_max, dst_min, dst_max) \
     (dst_min + ((CLAMP(var, src_min, src_max) - src_min) / (float)(src_max - src_min)) * (dst_max - dst_min))
+
+void beam_seek(int ts) { // places the beam, T-states since INT. CPU does not run meanwhile
+    beam_reset(), int_line = int_counter = zx_int = 0;
+    if( ts <= 0 || ts >= 80000 ) return;
+    beam.pix = NULL, bus_ctl = BUS_IDLE;
+    int hold = 32 + 4 * (ZX == 128 || ZX == 200 || ZX_PENTAGON);
+    if( ts < hold ) int_line = 1, int_counter = hold - ts;
+    for( beam_next(&beam); ts > 0; --ts ) {
+        if( beam.left <= 0 ) beam_next(&beam);
+        beam_tick(&beam);
+    }
+}
 
 static void rzx_frame(rgba *pix) { // same as frame(), but interrupts happen after a number of opcode fetches
     static int ei_pending = 0;
@@ -380,6 +512,7 @@ static void rzx_frame(rgba *pix) { // same as frame(), but interrupts happen aft
 
     for( uint64_t end = cpu_fetches + rzxp.fetches; cpu_fetches < end || zx_cpu_busy(); ) zx_cpu_step();
 
+    zx_settle();
     for( unsigned now = beam.frames; now == beam.frames && beam.frames < 2; ) { // draw what is left
         bus_ctl = BUS_IDLE;
         if( beam.left <= 0 ) { beam_next(&beam); continue; }
@@ -418,8 +551,13 @@ void frame(int drawmode, int do_sim) { // no render (<0), whole frame (0), scanl
     // run until beam enters next frame. do not stop between a DD/FD prefix and its opcode
     beam.pix = pix;
     if( beam.left <= 0 ) zx_int |= beam_next(&beam);
-    for( unsigned now = beam.frames; now == beam.frames && !(beam.left == 0 && beam_is_last(&beam)); ) zx_cpu_step();
+    int watch = ZX_FASTZ80 == 3, ready = 0; if( watch ) late_ready(1), late_in = 0;
+    for( unsigned now = beam.frames; now == beam.frames && !(beam.left == 0 && beam_is_last(&beam)); ) {
+        if( watch ) late_step(), ready = late_ready(0);
+        zx_cpu_step();
+    }
     for( int i = 0; i < 64 && zx_cpu_busy(); ++i ) zx_cpu_step();
+    if( watch ) late_frame(ready);
 
     audio_sync();
 

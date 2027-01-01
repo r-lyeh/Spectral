@@ -171,7 +171,7 @@ void loggers(int m);
 // [ ] la abadia del crimen > maps
 // [ ] el cartero > Libreria_de_Software_Spectrum_issue_12 > B-4
 // [ ] contention+pzx: lonewolf128k.pzx
-// [ ] rzx: recording. needs a .z80 or .szx writer
+// [ ] rzx: recording. szx_save() can make the first snapshot
 // [ ] pentagon: INT placement. first pixel is at 17985, but fuse has it at 17988. see: ula_timings[]
 // [ ] flashing console window while opening https links (windows, release builds), probably recording too (popen)
 // [ ] load snowhold.tap, somehow I==0x40 can last after reset/app restart
@@ -188,7 +188,7 @@ void loggers(int m);
 // [x] floating: arkanoid way too fast (waited for the beam twice per frame)
 // [x] floating: sidewize too slow and/or blinks (it matched in wrong lines, and missed frames). fixed by the new beam timings
 // [x] floating: floatspy. self test is ok (48, 128)
-// [ ] dsk/corrupt vram: cesare plus3.dsk, italia90.dsk, alien storm.dsk, gng.dsk (paging bug?)
+// [x] dsk/corrupt vram: cesare plus3.dsk, italia90.dsk, alien storm.dsk, gng.dsk
 // [*] lightgun: billy the kid, rookie #4239, space smugglers
 // [ ] audio: after 3 mins of play, user got white noise (jetpac)
 // [ ] gallery: wordwrap needed when thumbnail names are too large: "Sherlock Holmes: The Lamberley Mystery (1990)(Zenobi Software)"
@@ -223,7 +223,7 @@ void loggers(int m);
 // [x] floating: +2A/+3. same table as a real +2A
 // [x] tests: https://github.com/redcode/ZXSpectrum/wiki/Tests. all timing tests match (48/128/+3, early timings)
 //     butler's 48k tests 36 and 37 fail because kempston joystick is plugged: they read port 31
-// [ ] tests: late timings (cold ulas)
+// [x] tests: late timings. see: ZX_LATE, src/tests/timing.c
 // [ ] detection: borderbreak, overscan demo
 // [ ] multicolor title: puzznic, eliminator, cabal, bad dream
 //
@@ -343,7 +343,7 @@ void loggers(int m);
 // [ ] XL1 (Compilation)
 #endif
 
-#define SPECTRAL "v2.01"
+#define SPECTRAL "v2.02"
 
 #ifndef DEV
 #if NDEBUG >= 2
@@ -508,6 +508,24 @@ const char ** keyicons() {
 }
 
 
+// while machine is stopped, last picture stays as it was: multicolor and border effects are not in VRAM.
+// unless it is another machine by then: a save was loaded, a game was opened...
+static void canvas_keep(int running) {
+    static rgba *pix, pal[64]; static byte vram[6912]; static uint64_t when; static int ula;
+    int now = ZX_ULAPLUS * 2 + !!ulaplus_enabled, len = canvas->w * canvas->h;
+    if( running || !pix || when != ticks || ula != now || memcmp(vram, VRAM, 6912) ) {
+        if( !pix ) pix = malloc(len * sizeof(rgba));
+        memcpy(pix, canvas->pix, len * sizeof(rgba));
+        memcpy(pal, ZXPalette, sizeof(pal)), memcpy(vram, VRAM, 6912), when = ticks, ula = now;
+        return;
+    }
+    if( !memcmp(pal, ZXPalette, sizeof(pal)) ) { memcpy(canvas->pix, pix, len * sizeof(rgba)); return; }
+    for( int i = 0, k = 0; i < len; ++i ) { // palette was changed in the menu
+        if( pix[i] != pal[k] ) for( k = 0; k < 63 && pix[i] != pal[k]; ) ++k;
+        canvas->pix[i].rgba = pix[i] == pal[k] ? ZXPalette[k] : pix[i];
+    }
+}
+
 const char *shot_name(const char *title, const char *ext, const char *ext2) { // first free name for a picture or video, no extension. do not free()
     static char name[MAX_PATH]; char clean[128], dir[MAX_PATH - 160] = "";
     snprintf(clean, sizeof(clean), "%s", title);
@@ -530,6 +548,13 @@ int screenshot(const char *title, Tigr *app) {
     int ok2 = writefile(va("%s.scr", filename), VRAM, 6912);
 
     return ok1 && ok2;
+}
+
+int szx_export(const char *title) {
+    const char *filename = shot_name(title, "szx", "szx");
+    FILE *fp = fopen8(va("%s.szx", filename), "wb"); int major = 0, minor = 0; sscanf(SPECTRAL, "v%d.%d", &major, &minor);
+    int ok = szx_save(fp, "Spectral", major, minor); if( fp ) ok &= !fclose(fp);
+    return ok;
 }
 
 int write_exe(const char *path, const void *blob, int len) {
@@ -644,10 +669,13 @@ int app_resize() {
     if(dialog) tigrFree(dialog);    dialog = tigrBitmap(_320, _240);
     return 1;
 }
-void app_apply_shader() {
+static int shader_dirty; void app_apply_shader() { shader_dirty = 1; } // later. it may need another window, and menus are being drawn now
+void app_apply_shader_now() {
+    shader_dirty = 0;
+    if( ZX_CRT > 2 && !ZX_KONAMI ) ZX_CRT = 1;
     if( ZX_SHADED ) ZX_SHADED = shader || is_file(".Spectral/Spectral.fx");
     if( ZX_SHADED && !shader ) ZX_SHADED = load_shader(".Spectral/Spectral.fx");
-    int fx = ZX_SHADED ? VIDEO_FX_USER : ZX_CRT >= 2 ? VIDEO_FX_PALTV : ZX_CRT ? VIDEO_FX_CRT : VIDEO_FX_PLAIN;
+    int fx = ZX_SHADED ? VIDEO_FX_USER : ZX_CRT >= 3 ? VIDEO_FX_PULP : ZX_CRT == 2 ? VIDEO_FX_PALTV : ZX_CRT ? VIDEO_FX_CRT : VIDEO_FX_PLAIN;
 
     // user shaders need an OpenGL window
     if( video_needs(fx) == VIDEO_GL && video.api != VIDEO_GL ) app_recreate(1);
@@ -659,12 +687,12 @@ void app_apply_shader() {
         alert(error);
     }
 }
-int tv_mode() { // 0:off, 1:crt, 2:rf, 3:rf+crt, 4:external shader, 5:pal composite
-    return ZX_SHADED ? 4 : ZX_CRT >= 2 ? 5 : !!ZX_RF << 1 | ZX_CRT;
+int tv_mode() { // 0:off, 1:crt, 2:rf, 3:rf+crt, 4:external shader, 5:pal composite, 6:pulp, 7:glossy, 8:comic
+    return ZX_SHADED ? 4 : ZX_CRT >= 2 ? ZX_CRT + 3 : !!ZX_RF << 1 | ZX_CRT;
 }
 void tv_setmode(int mode) {
     ZX_SHADED = mode == 4;
-    ZX_CRT = mode == 5 ? 2 : mode < 4 ? mode & 1 : 0;
+    ZX_CRT = mode >= 5 ? mode - 3 : mode < 4 ? mode & 1 : 0;
     ZX_RF = mode < 4 ? mode >> 1 : 0;
     app_apply_shader();
 }
@@ -829,7 +857,7 @@ const char *commands[] = {
     "\xf\b\b\b\xf\b\b\b",
     "PREV:Find previous tape block",
     "R",
-    " REC:VideoREC\nRecords session to mp4 file (needs ffmpeg to have sound)",
+    " REC:VideoREC\nRecords session to mp4 file",
     "🯇",
     " RUN:Toggle Run-Ahead\n0:off, 1:reduced input latency, 2:improved input latency",
     "⭣",
@@ -956,7 +984,7 @@ void input() {
         for( int b = 0; b < 16; ++b ) {
             int bit = 1 << b;
             if( pad & bit ) {
-                int vk = ZX_GAMEPAD[G][b];
+                int vk = ZX_GAMEPAD_NOW[G][b];
                 if( !vk ) continue;
                 /**/ if( vk == TK_LEFT )  L |= 1;
                 else if( vk == TK_RIGHT ) R |= 1;
@@ -1410,6 +1438,8 @@ int main() {
             continue;
         }
 
+        if( shader_dirty ) app_apply_shader_now();
+
         // parameters for shaders. we use parameters[0] to track time
         float bloom = ZX_BLOOM/100.; bloom = bloom * bloom + 1;
         os.params.parameters[0] = ticks / (69888 * 50.);
@@ -1417,6 +1447,7 @@ int main() {
         os.params.parameters[2] = -mouse_offsets()[1];
         os.params.parameters2[0] = bloom;
         os.params.parameters2[1] = ZX_BLUR/100.;
+        os.params.parameters2[3] = ZX_CRT - 2; // kind of paper
 
         key_read();
         ui_frame_begin();
@@ -1436,7 +1467,7 @@ int main() {
         if( num_gamepads != prev_gamepads ) prev_gamepads = (ZX_PLAYERNUM = num_gamepads);
 
         // ESC, or START button: open the menu, or go back. see also: menu_input()
-        int padesc = key_trigger(PADVK_ST) && !menu.pad_wait && (browser || ZX_GAMEPAD[1][15] == TK_ESCAPE || !ZX_GAMEPAD[1][15]);
+        int padesc = key_trigger(PADVK_ST) && !menu.pad_wait && (browser || ZX_GAMEPAD_NOW[1][15] == TK_ESCAPE || !ZX_GAMEPAD_NOW[1][15]);
         int escape = (key_trigger(TK_ESCAPE) || padesc) && !ZX_PLAYER;
         static int rmb = 0; int cancel = rmb && !mouse().rb; rmb = mouse().rb;
         if( num_options ) { // messages
@@ -1512,6 +1543,7 @@ memcpy(r0, canvas->pix, _256*_192*4);
 
         // emulate
         zx_fb = (rgba*)canvas->pix;
+        pads_frame();
         host_input(browser);
         int burst = 0; // frames that nobody sees
 
@@ -1557,6 +1589,7 @@ if( together ) {
 
         quickload(10);
 }
+        canvas_keep(do_sim);
         if( !do_sim ) audio_idle();
 
         // tv look
@@ -1721,8 +1754,9 @@ if( together ) {
             else menu_tell("Cannot read that file.");
         }
 
-        // measure time & frame lock (50.01 fps)
+        // measure time & frame lock (~50 fps)
         int max_speed = browser || together ? 0 : media_accelerated || !ZX_FPSMUL || ZX_FASTCPU || key_held(TK_RSHIFT); // max speed if media_accelerated or no fps lock
+        audio_speed( browser || together || max_speed ? 1 : ZX_FPSMUL/100.0 );
         if( max_speed ) {
             dt = window_delta();
             // constant time flashing when loading accelerated tapes (every 16 frames @ 50hz)
@@ -1732,7 +1766,8 @@ if( together ) {
             // accurate (beware of CPU usage)
             ifdef(win32, timeBeginPeriod(1));
 
-            float target = (together ? 1.0 : ZX_FPSMUL/100.0) * (ZX < 128 ? 50.08:50.01);
+            float target = (together ? 1.0 : ZX_FPSMUL/100.0) * ZX_FREQ / ZX_TS; // 48:50.08, 128:50.02, pentagon:48.83
+            if( !together ) target *= audio_pace(); // or sound would be cut from time to time
 
             // be nice to os
             sys_sleep(ZX_FPSMUL > 120 ? 1 : 5);
@@ -1942,8 +1977,8 @@ if( together ) {
             break; case 'FAST':  ZX_FASTTAPE ^= 1;
 
             break; case  'RF':  ZX_RF = !ZX_RF; if(cmdarg_) ZX_RF  = (ZX_RF  * (cmdarg_[0] == '^')) ^ atoi(cmdarg_ + !isdigit(cmdarg_[0]));
-            break; case 'CRT':  ZX_CRT = !ZX_CRT; if(cmdarg_) ZX_CRT = (ZX_CRT * (cmdarg_[0] == '^')) ^ atoi(cmdarg_ + !isdigit(cmdarg_[0])); ZX_CRT %= 3; ZX_SHADED = 0; app_apply_shader();
-            break; case  'TV':  { int mode = (tv_mode() + 1) % 6; if( mode == 4 && !shader ) mode++; if(cmdarg_) mode = atoi(cmdarg_) % 6; tv_setmode(mode); }
+            break; case 'CRT':  ZX_CRT = !ZX_CRT; if(cmdarg_) ZX_CRT = (ZX_CRT * (cmdarg_[0] == '^')) ^ atoi(cmdarg_ + !isdigit(cmdarg_[0])); ZX_CRT %= 6; ZX_SHADED = 0; app_apply_shader();
+            break; case  'TV':  { int mode = tv_mode(); do mode = (mode + 1) % 9; while( (mode == 4 && !shader) || (mode > 5 && !ZX_KONAMI) ); if(cmdarg_) mode = atoi(cmdarg_) % 9; tv_setmode(mode); }
             break; case 'SHAD': app_browse_shader();
 
             break; case 'FULL': { int mode = cmdarg_ ? atoi(cmdarg_) : (ZX_FULLSCREEN ^ 1);
@@ -1960,6 +1995,7 @@ if( together ) {
             break; case 'PIC':  cmdkey = 'PIC2', ZX_PRINTUI = menu_shots_ui ^ (!!key_pressed( TK_SHIFT)); // resend screenshot cmd
             break; case 'PIC_': cmdkey = 'PIC2', ZX_PRINTUI = 1 ^ (!!key_pressed( TK_SHIFT)); // resend screenshot cmd
             break; case 'PIC2':
+            break; case 'SZX':  menu_tell(szx_export(menu_media_title()) ? "Saved for other emulators." : "Cannot write it.");
             break; case 'REC':  cmdkey = 'REC2', ZX_PRINTUI = menu_shots_ui ^ (!!key_pressed( TK_SHIFT)); // resend recording cmd
             break; case 'REC_': cmdkey = 'REC2', ZX_PRINTUI = 1 ^ (!!key_pressed( TK_SHIFT)); // resend recording cmd
             break; case 'REC2':
@@ -2058,7 +2094,7 @@ if( together ) {
             break; case 'AY':    { const int table[] = { 1,2,0,0 }; ZX_AY = table[ZX_AY]; if(cmdarg_) ZX_AY=atoi(cmdarg_); }
             break; case 'WAVE':  ZX_WAVES ^= 1;                                   if(cmdarg_) ZX_WAVES=atoi(cmdarg_);
             break; case 'BEEP':  ZX_BEEPER ^= 1;                                  if(cmdarg_) ZX_BEEPER=atoi(cmdarg_);
-            break; case 'FCPU':  ZX_FASTZ80 = (ZX_FASTZ80 + 1) % 3;                if(cmdarg_) ZX_FASTZ80=atoi(cmdarg_) % 3;
+            break; case 'FCPU':  ZX_FASTZ80 = (ZX_FASTZ80 + 1) % 4;                if(cmdarg_) ZX_FASTZ80=atoi(cmdarg_) % 4;
             break; case 'MUTE':  ZX_MUTE ^= 1;                                    if(cmdarg_) ZX_MUTE=atoi(cmdarg_);
             break; case 'LENS':  ZX_LENSLOK ^= 1;                                 if(cmdarg_) ZX_LENSLOK=atoi(cmdarg_);
             break; case 'BLUR':  ZX_BLUR = (ZX_BLUR+10)%100;                      if(cmdarg_) ZX_BLUR=atoi(cmdarg_)%100;
@@ -2083,8 +2119,9 @@ if( together ) {
                     watermark[0] -= 32;
 
                     // current options go next. see: player_config()
-                    save_config();
+                    pads_swap(pathgame); save_config(); pads_swap(pathgame); // with its own gamepad buttons
                     int inilen; char *ini = readfile(".Spectral/Spectral.ini", &inilen);
+                    save_config();
 
                     exe = realloc(exe, exelen + 16 + gamelen + 1 + 16 + 6 + inilen); // may @leak
                     if( exe ) {
@@ -2411,7 +2448,7 @@ int gui(const char *status) {
         unsigned oldl = old & 1, oldr = old & 2, oldu = old & 4, oldd = old & 8, olda = old & 16;
         unsigned padl = pad & 1, padr = pad & 2, padu = pad & 4, padd = pad & 8, pada = pad & 16;
 
-        int _230 = _240 - 2 * !!ZX_CRT; //-10;
+        int _230 = _240 - 2 * (ZX_CRT == 1 || ZX_CRT == 2); //-10;
 
         const char *smile = "";
         const char *stand = ""; // alternate 
@@ -2605,13 +2642,12 @@ int rec(Tigr *canvas) {
     if( cmdkey == 'REC2' ) {
         if( record_enabled() ) record_stop(), play('tape', 0), menu_tell("Video saved.");
         else {
-            const char *name = shot_name(window_title(NULL), "mp4", "mpg");
-            char *mp4 = STRDUP(va("%s.mp4", name)), *mpg = STRDUP(va("%s.mpg", name));
-            int encoder = record_start(mp4, mpg, canvas->w, canvas->h, 50);
-            free(mp4), free(mpg);
+            char *mp4 = STRDUP(va("%s.mp4", shot_name(window_title(NULL), "mp4", "mpg")));
+            int encoder = record_start(mp4, canvas->w, canvas->h, 50);
+            free(mp4);
             if( encoder ) play('tape', 1);
             // no system dialogs in here: they stay behind a full screen window, and wait for the user
-            menu_tell(encoder == 2 ? "Recording. Do it again to stop." : encoder ? "No ffmpeg: .mpg video, no sound." : "Cannot write a video in this folder.");
+            menu_tell(encoder ? "Recording. Do it again to stop." : "Cannot write a video in this folder.");
         }
     }
     // video
@@ -2668,3 +2704,5 @@ void loggers(int m) {
         puts("open console");
     }
 }
+
+#include "video/sys_mp4.c" // has to be the last one: it redefines __inline, and system headers do not like that

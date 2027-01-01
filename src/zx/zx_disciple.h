@@ -29,6 +29,7 @@ typedef char disciple_rom_must_be_8k[ sizeof(romdisciple) == 0x2000 ? 1 : -1 ];
 int  ZX_DISCIPLE = 0;       // 0: off, 1: on (auto-enabled when a .mgt disk is guessed)
 
 byte disciple_enabled;      // ZX_DISCIPLE && compatible model. cached at reset (hot path flag)
+byte disciple_wait;         // 1 if just reset: it cannot be paged in yet
 byte disciple_active;       // 1 if paged in
 byte disciple_memswap;      // 0: ROM@0000 RAM@2000, 1: RAM@0000 ROM@2000
 byte disciple_control;      // last OUT 0x1F
@@ -60,11 +61,6 @@ void disciple_reset(int hard) {
     disciple_active = 0;
     if( !disciple_enabled ) return;
 
-    // 128/+2: the DISCiPLE boot rom ends with `LD HL,0x11CB / JP 0x004F` -> `PUSH HL / OUT (0xBB),A / RET`,
-    // which pages itself out and jumps into NEW at 0x11CB of the 48K ROM. ROM0 (128 editor) would crash there,
-    // so select ROM1 (48 BASIC) at reset. paging stays unlocked, so 128K software can still bank memory.
-    if( ZX >= 128 ) port_0x7ffd(0x10);
-
     disciple_swap(0);
     memcpy(disciple_page, romdisciple, 0x2000);
     if( hard ) memset(disciple_page + 0x2000, 0, 0x2000);
@@ -74,11 +70,16 @@ void disciple_reset(int hard) {
     wd.Drive = 0;
     wd.Side = 0;
 
-    disciple_pagein(); // fuse: interface is paged in after reset
+    // interface does not wake up until a moment after reset, so 0x0001 is missed and Spectrum starts as usual: 128 menu, 128 BASIC, then RUN.
+    // otherwise its boot rom would jump into NEW of 48K ROM (0x11CB), and 128 would crash. same idea as mame.
+    // page 6 of its manual talks about "Screen" option in Edit menu, which is in 128 BASIC only
+    disciple_wait = 1;
+    disciple_map();
 }
 
 static inline
 void disciple_trap(word pc) { // call on M1 opcode fetches
+    if( disciple_wait ) { disciple_wait = !pc; if( pc < 2 ) return; }
     if( !disciple_active )
     if( pc == 0x0001 || pc == 0x0008 || pc == 0x0066 || pc == 0x028E ) disciple_pagein();
 }
@@ -94,6 +95,14 @@ byte wd1770_command(byte v) {
     // disable, so the WD1793 core must not interpret them as side compare (C_SIDECOMP/C_SIDE).
     if( (v & 0xC0) == 0x80 ) v &= ~C_SIDECOMP;
     return v;
+}
+
+int disciple_bootable(const byte *mgt, int len) { // whether RUN would find a system file: SYS*
+    for( int i = 0; i < 80; ++i ) { // 4 tracks of 20 files each, side 0
+        const byte *f = mgt + i / 20 * 10240 + i % 20 * 256;
+        if( f + 256 <= mgt + len && f[0] && (f[1] & 0xDF) == 'S' && (f[2] & 0xDF) == 'Y' && (f[3] & 0xDF) == 'S' ) return 1;
+    }
+    return 0;
 }
 
 int disciple_out(word port, byte v) { // returns 1 if handled

@@ -466,11 +466,18 @@ int pok_load(const byte *src, int len) {
     return 0;
 }
 
+// .szx: made by Spectaculator, and a good choice to move games between emulators. see: https://www.spectaculator.com/docs/zx-state/intro.shtml
+// machine, memory, sound and ULAplus are saved. tapes and disks are not.
+int szx_tstates;                              // since INT, for the last one loaded. 0 if unknown
+int beam_tstates(void); void beam_seek(int ts); // see: zx_ula.h
+
 int szx_load(const byte *src, int len) {
     const byte *eof = src + len;
 
     if( len <= 0x08 || memcmp(src, "ZXST", 4))
         return 0;
+
+    szx_tstates = 0;
 
     src += 4;
 
@@ -478,16 +485,17 @@ int szx_load(const byte *src, int len) {
 
     byte major = *src++;
     byte minor = *src++;
-    int machine = models[*src++];
+    int machine = *src < 17 ? models[*src] : 0; ++src;
     int flags = *src++; // alt_timings: == 1
 
     unsigned size;
     char id[5] = {0};
-    int fix_af = 0;
+    int fix_af = 0, halted = 0;
 
-    for( ; src < eof; ) {
+    for( ; eof - src >= 8; ) {
         memcpy(id, src, 4); src += 4;
         memcpy(&size, src, 4); src += 4;
+        if( size > (unsigned)(eof - src) ) break; // truncated file
 
         const byte *p = src;
         src += size;
@@ -497,7 +505,7 @@ int szx_load(const byte *src, int len) {
             fix_af = !strcmp(p, "libspectrum: 0.");
         }
         else
-        if( !strcmp(id, "Z80R") ) {
+        if( !strcmp(id, "Z80R") && size >= 29 ) {
             int O = fix_af, l = !O;
 
             AF(cpu)  = p[l] * 256 + p[O]; p += 2;
@@ -521,25 +529,48 @@ int szx_load(const byte *src, int len) {
 
             enum { ZXSTZF_EILAST = 1, ZXSTZF_HALTED = 2, ZXSTZF_FSET = 4 };
 
-            // @fix: DWORD dwCyclesStart;
-            // @fix: BYTE chHoldIntReqCycles;
-            // @fix: BYTE chFlags;
-            // @fix: WORD wMemPtr;
+            zx_cpu_jump(PC(cpu)); // forget about what CPU was doing
+            if( size >= 37 ) {
+                szx_tstates = p[0] | p[1] << 8 | p[2] << 16; p += 4; // DWORD dwCyclesStart
+                ++p;                                                 // BYTE chHoldIntReqCycles. implied by the former
+                byte state = *p++;                                   // BYTE chFlags
+                if( state & ZXSTZF_EILAST ) cpu.data.uint8_array[0] = 0xFB; // no INT until next instruction
+                halted = !!(state & ZXSTZF_HALTED);
+                if( state & ZXSTZF_FSET ) cpu.q = AF(cpu) & 255;
+                if( major > 1 || minor >= 4 ) WZ(cpu) = p[1] * 256 + p[0]; // WORD wMemPtr
+            }
         }
         else
-        if( !strcmp(id, "SPCR") ) {
+        if( !strcmp(id, "SPCR") && size >= 4 ) {
             byte border = *p++;
             byte p7ffd = *p++;
             byte p1ffd = *p++;
             byte pfe = *p++;
 
-            outport(0x7ffd, p7ffd);
-            outport(0x1ffd, p1ffd);
+            // 7ffd goes last, since it may lock both of them
+            if( ZX >= 128 ) page128 = 0, page2a = 0;
+            if( ZX >= 210 ) port_0x1ffd(p1ffd);
+            if( ZX >= 128 ) port_0x7ffd(p7ffd);
             outport(0xfe, pfe);
-            ZXBorderColor = border;
+            ZXBorderColor = border & 7;
         }
         else
-        if( !strcmp(id, "RAMP") ) {
+        if( !strcmp(id, "AY") && size >= 18 && ZX >= 128 ) {
+            for( int i = 0; i < 16; ++i ) outport(0xfffd, i), outport(0xbffd, p[2+i]);
+            outport(0xfffd, p[1]);
+        }
+        else
+        if( !strcmp(id, "KEYB") && size >= 4 ) {
+            issue2 = p[0] & 1;
+        }
+        else
+        if( !strcmp(id, "PLTT") && size >= 66 && ZX_ULAPLUS ) {
+            for( int i = 0; i < 64; ++i ) outport(0xbf3b, i), outport(0xff3b, p[2+i]);
+            outport(0xbf3b, 64), outport(0xff3b, p[0] & 1);
+            outport(0xbf3b, p[1]);
+        }
+        else
+        if( !strcmp(id, "RAMP") && size > 3 && p[2] < 16 ) {
             enum { ZXSTRF_COMPRESSED = 1 };
             word flags = p[1] * 256 + p[0]; p += 2;
             byte page = *p++;
@@ -549,11 +580,14 @@ int szx_load(const byte *src, int len) {
                 mz_ulong cap = 16384;
                 int ok = mz_uncompress(RAM_BANK(page), &cap, p, size - 3) == MZ_OK;
             } else {
-                memcpy(RAM_BANK(page), p, 16384);
+                memcpy(RAM_BANK(page), p, size - 3 < 16384 ? size - 3 : 16384);
             }
         }
     }
 
+    // some emulators tell where HALT is, and some others the next one
+    if( halted && READ8(PC(cpu)) == 0x76 ) ++PC(cpu);
+    if( halted && READ8((word)(PC(cpu) - 1)) == 0x76 ) cpu.halt_line = 1, cpu.resume = Z80_RESUME_HALT, cpu.data.uint8_array[0] = 0x76;
     return 1;
 }
 

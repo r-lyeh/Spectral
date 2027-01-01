@@ -1,10 +1,13 @@
 #include <signal.h>
 // -----------------------------------------------------------------------------
-// ffmpeg video recording
+// video recording. first choice is ffmpeg, as its files are smaller. if it is not there, or it fails: our own encoder. see sys_mp4.h
 // [src] http://blog.mmacklin.com/2013/06/11/real-time-video-capture-with-ffmpeg/
 
 static FILE* rec_ffmpeg;
-static FILE* rec_mpeg1;
+#include "video/sys_mp4.h"
+static mp4* rec_mp4;
+
+bool record_enabled();
 
 int record_has_ffmpeg() {
 #ifdef _WIN32
@@ -79,10 +82,10 @@ static int rec_audio_len, rec_voice_len;
 static unsigned rec_frames, rec_fps;
 
 void record_audio(float l, float r) {
-    if( rec_ffmpeg && rec_audio_len < REC_AUDIO ) rec_audio[rec_audio_len][0] = l, rec_audio[rec_audio_len][1] = r, ++rec_audio_len;
+    if( record_enabled() && rec_audio_len < REC_AUDIO ) rec_audio[rec_audio_len][0] = l, rec_audio[rec_audio_len][1] = r, ++rec_audio_len;
 }
 void record_voice(float v) {
-    if( rec_ffmpeg && rec_voice_len < REC_AUDIO ) rec_voice[rec_voice_len++] = v;
+    if( record_enabled() && rec_voice_len < REC_AUDIO ) rec_voice[rec_voice_len++] = v;
 }
 static int record_sound(int16_t (*out)[2]) { // sound for next picture. returns number of samples
     int n = AUDIO_FREQUENCY / rec_fps, have = rec_audio_len, from = 0;
@@ -107,26 +110,94 @@ static int record_sound(int16_t (*out)[2]) { // sound for next picture. returns 
     return n;
 }
 
+// our encoder runs in its own thread: big pictures (full window) take a whole frame to encode.
+// if it cannot keep up, sound goes on and last picture lasts longer
+enum { REC_QUEUE = 64, REC_PICTURES = 6 };
+static struct rec_item { byte *pixels; int samples; float sound[AUDIO_FREQUENCY / 10][2]; } *rec_queue; // no pixels: same picture again
+static int rec_head, rec_tail, rec_end, rec_failed; // all of these, under rec_lock
+static byte *rec_free[REC_PICTURES]; static int rec_num_free;
+static SDL_Mutex *rec_lock; static SDL_Condition *rec_wake; static SDL_Thread *rec_thread;
+
+static int record_worker(void *arg) {
+    for( ;; ) {
+        SDL_LockMutex(rec_lock);
+        while( rec_head == rec_tail && !rec_end ) SDL_WaitCondition(rec_wake, rec_lock);
+        int over = rec_head == rec_tail;
+        SDL_UnlockMutex(rec_lock);
+        if( over ) return 0;
+        struct rec_item *it = &rec_queue[rec_tail % REC_QUEUE]; // nobody writes here until rec_tail moves
+        mp4_sound(rec_mp4, it->sound[0], it->samples);
+        int ok = 1; if( it->pixels ) ok = mp4_picture(rec_mp4, it->pixels); else mp4_hold(rec_mp4, 1);
+        SDL_LockMutex(rec_lock);
+        if( it->pixels ) rec_free[rec_num_free++] = it->pixels;
+        rec_failed |= !ok, ++rec_tail;
+        SDL_UnlockMutex(rec_lock);
+    }
+}
+static int record_push(const byte *pixels, int width, int height, int16_t (*sound)[2], int samples) { // returns 0 if disk is full
+    int w = (width+1) & ~1, h = (height+1) & ~1;
+    SDL_LockMutex(rec_lock);
+    int full = rec_head - rec_tail >= REC_QUEUE, failed = rec_failed;
+    byte *to = !full && rec_num_free ? rec_free[--rec_num_free] : 0;
+    SDL_UnlockMutex(rec_lock);
+    if( failed || full ) return !failed;
+    struct rec_item *it = &rec_queue[rec_head % REC_QUEUE];
+    for( int i = 0; i < samples; ++i ) it->sound[i][0] = sound[i][0] / 32768.f, it->sound[i][1] = sound[i][1] / 32768.f;
+    it->samples = samples, it->pixels = to;
+    if( to ) for( int y = 0; y < h; ++y ) { // yuv420p needs even sizes: last column and last line are repeated
+        const byte *src = pixels + (size_t)(y < height ? y : height-1) * width * 4; byte *dst = to + (size_t)y * w * 4;
+        memcpy(dst, src, width*4);
+        if( w > width ) memcpy(dst + width*4, src + (width-1)*4, 4);
+    }
+    SDL_LockMutex(rec_lock);
+    ++rec_head; SDL_SignalCondition(rec_wake);
+    SDL_UnlockMutex(rec_lock);
+    return 1;
+}
+
 void record_stop(void) {
     if(rec_ffmpeg) ifdef(win32, _pclose, pclose)(rec_ffmpeg);
     rec_ffmpeg = 0;
 
-    if(rec_mpeg1) fclose(rec_mpeg1);
-    rec_mpeg1 = 0;
+    if(rec_thread) {
+        SDL_LockMutex(rec_lock); rec_end = 1; SDL_SignalCondition(rec_wake); SDL_UnlockMutex(rec_lock);
+        SDL_WaitThread(rec_thread, NULL), rec_thread = 0;
+        while( rec_num_free ) free(rec_free[--rec_num_free]);
+        free(rec_queue), rec_queue = 0;
+    }
+    if(rec_mp4) mp4_close(rec_mp4);
+    rec_mp4 = 0;
 }
 
 bool record_enabled() {
-    return rec_ffmpeg || rec_mpeg1;
+    return rec_ffmpeg || rec_mp4;
 }
 
 static int rec_w, rec_h; // size of the video being recorded
+static char *rec_path;
 
-// returns the encoder used: 0 none, 1  jompeg, 2 ffmpeg
-int record_start(const char *outfile_mp4, const char *outfile_mpg, int w, int h, int fps) {
+static int record_start_mp4() { // our own encoder
+    char err[256];
+    rec_mp4 = mp4_open(rec_path, (rec_w+1) & ~1, (rec_h+1) & ~1, rec_fps, AUDIO_FREQUENCY, err, sizeof(err)); // yuv420p needs even sizes
+    if( !rec_mp4 ) printf("%s\n", err);
+    rec_audio_len = rec_voice_len = rec_frames = 0;
+    if( !rec_mp4 ) return 0;
+    if( !rec_lock ) rec_lock = SDL_CreateMutex(), rec_wake = SDL_CreateCondition();
+    rec_head = rec_tail = rec_end = rec_failed = 0;
+    rec_queue = calloc(REC_QUEUE, sizeof(*rec_queue));
+    for( rec_num_free = 0; rec_num_free < REC_PICTURES; ) rec_free[rec_num_free++] = malloc((size_t)((rec_w+1) & ~1) * ((rec_h+1) & ~1) * 4);
+    rec_thread = SDL_CreateThread(record_worker, "video", NULL);
+    if( !rec_thread ) record_stop();
+    return !!rec_thread;
+}
+
+// returns the encoder used: 0 none, 1 ours, 2 ffmpeg
+int record_start(const char *outfile_mp4, int w, int h, int fps) {
     do_once atexit(record_stop);
 
     record_stop();
-    rec_w = w, rec_h = h;
+    rec_w = w, rec_h = h, rec_fps = fps;
+    free(rec_path), rec_path = STRDUP(outfile_mp4);
     #if !defined _WIN32
     signal(SIGPIPE, SIG_IGN); // encoder may quit at any time
     #endif
@@ -157,29 +228,28 @@ int record_start(const char *outfile_mp4, const char *outfile_mpg, int w, int h,
 
             // open pipe to ffmpeg's stdin in binary write mode
             rec_ffmpeg = ifdef(win32, popen8(cmd, "wb"), popen(cmd, "w"));
-            rec_audio_len = rec_voice_len = rec_frames = 0, rec_fps = fps;
+            rec_audio_len = rec_voice_len = rec_frames = 0;
             if( rec_ffmpeg && !mkv_header(rec_ffmpeg, w, h) ) record_stop();
         }
     }
 
-    // fallback: built-in mpeg1 encoder. no sound
-    if( !rec_ffmpeg ) {
-        rec_mpeg1 = fopen8(outfile_mpg, "wb"); // "a+b"
-    }
-
-    return rec_ffmpeg ? 2 : rec_mpeg1 ? 1 : 0;
+    return rec_ffmpeg ? 2 : record_start_mp4();
 }
 
 void record_frame(void *pixels, int width, int height) {
     if( record_enabled() ) {
+        static int16_t sound[AUDIO_FREQUENCY / 10][2];
+        if( width != rec_w || height != rec_h ) { record_stop(); return; } // window was resized
+        int samples = record_sound(sound);
         if( rec_ffmpeg ) {
-            static int16_t sound[AUDIO_FREQUENCY / 10][2];
-            int samples = record_sound(sound);
             unsigned ms = (unsigned)(rec_frames++ * 1000ull / rec_fps);
-            if( width != rec_w || height != rec_h || !mkv_frame(rec_ffmpeg, ms, pixels, 4 * width * height, sound, samples * 4) ) { record_stop(); return; } // window was resized, or encoder is gone
+            if( mkv_frame(rec_ffmpeg, ms, pixels, 4 * width * height, sound, samples * 4) ) return;
+            // ffmpeg is gone. it cannot encode if that was at the beginning: use ours then. otherwise, keep what is done
+            int early = rec_frames < rec_fps * 2; record_stop();
+            if( !early || !record_start_mp4() ) return;
         }
-        if( rec_mpeg1 ) {
-            jo_write_mpeg(rec_mpeg1, pixels, width, height, 24);  // 24fps
+        if( rec_mp4 ) {
+            if( !record_push(pixels, width, height, sound, samples) ) record_stop(); // disk is full
         }
     }
 }

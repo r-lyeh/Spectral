@@ -95,7 +95,7 @@ static void menu_strip() { // while playing. see: menu_page_tape() for the other
         if( !menu.line[0] ) menu_line(va("%s|ESC All options", menu_media_title()));
         draw_strip(y);
     }
-    else if( !browser && tape_playing() && tape_tellf() <= 1 ) tape_progress(_240 - 3, 2); // loading...
+    else if( !browser && tape_playing() && tape_tellf() <= 1 ) tape_progress(_240 - 2 - (ZX_CRT == 1 || ZX_CRT == 2 ? (_240 + 50) / 100 : 0), 2); // loading... last 1% is dark in CRT and PAL. see: crt.fx
 }
 
 // 3-digit counter, like a real deck. click on it to reset it
@@ -113,11 +113,12 @@ static void draw_tape_counter() {
     if( held || released ) tape_counter = voc_pos + (roll > 0 ? roll : 0) * _1e3;
     if( roll <= 0 ) released = 0;
 
-    // pauses are a single step in the tape, but motor is still running
+    // pilot tones are a single step in the tape, and pauses are a few tiny ones, but motor is still running
     static double pause; static int last; static uint64_t when;
-    double secs = (time_ns() - when) / 1e9; when = time_ns();
+    double secs = ticks > when ? (ticks - when) / 3.5e6 : 0; when = ticks; // time of the machine: it may be going faster
     if( voc_pos < last - 3 * _1e3 || !voc_pos ) pause = 0; else // rewound
-        if( voc_pos < last ) pause += (last - voc_pos) / _1e3; else // tape goes back a bit when it stops. see: tape_mark if( voc_pos == last && tape_playing() && secs < 0.2 ) pause += secs;
+        if( voc_pos < last ) pause += (last - voc_pos) / _1e3; else // tape goes back a bit when it stops. see: tape_mark
+        if( voc_pos - last < secs * _1e3 && tape_playing() && secs < 2 ) pause += secs - (voc_pos - last) / _1e3; // at least a digit per second
     if( held || released ) pause = 0;
     last = voc_pos;
 

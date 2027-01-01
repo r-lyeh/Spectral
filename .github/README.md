@@ -16,7 +16,6 @@ Code is highly experimental and prone to change in the future. I will keep alter
 
 <p align="center">
 <img src="README_1_MainMenu.webp"/><br/>
-<img src="README_2_Loading.webp"/><br/>
 <img src="README_3_Browser.webp"/>
 </p>
 
@@ -24,7 +23,7 @@ Code is highly experimental and prone to change in the future. I will keep alter
 - [x] Extra accurate Z80 backend. Snow effect. <!-- @todo: floating bus (+2a/+3) -->
 - [x] RZX playback. <!-- @todo: rzx recording http://ramsoft.bbk.org.omegahg.com/rzxform.html -->
 - [x] Netplay. Lobby, chat and avatars. <!-- @todo: default server -->
-- [ ] Optimized.
+- [x] Optimized.
 - [x] Unlicensed.
 - [x] Single executable.
 - [x] Portable: Windows, Linux, MacOS.
@@ -38,7 +37,7 @@ Code is highly experimental and prone to change in the future. I will keep alter
 - [x] RF/CRT/PAL composite experience (not physically accurate though).
 - [x] TAP/TZX/PZX/CSW tapes. Z80/SNA/SZX snaps. ROM/IF2 roms.
 - [x] DSK/EDSK/TRD/SCL/FDI/MGT/IMG/HOBETA disks.
-- [x] SCR/PNG screenshots. MP4 video recordings, with sound (needs [ffmpeg](https://ffmpeg.org/)). MPG otherwise (no sound). <!-- @todo: ulaplus screenshots -->
+- [x] SCR/PNG screenshots. MP4 video recordings, with sound. Smaller with [ffmpeg](https://ffmpeg.org/), but it is optional. <!-- @todo: ulaplus screenshots -->
 - [x] ZIP/RAR/GZ archives.
 - [x] AY tunes player.
 - [x] MP3s. Side-B bonus tracks.
@@ -86,7 +85,7 @@ F1..F12 keys can be changed in the menu.
 -->
 
 # Credits
-Andre Weissflog, for their many single-header libraries! (Zlib licensed). Peter Sovietov and wermipls, for their accurate AY chip emulator (MIT licensed). Ulrich Doewich and Colin Pitrat, for their uPD765A floppy disk controller (GPL licensed). Marat Fayzullin for their WD1793/FDI controllers (Proprietary). Sergey Bulba for their ay2sna tool (Public Domain). Potapov Vsevolod Viktorovich for their rusfaq website. Andrew Owen and Geoff Wearmouth for their custom ROMs. Simon Owen for their DSK technical websites. Santiago Romero, Philip Kendall, James McKay for their FOSS emulators. Damian Vila for their BESCII truetype font (CC-1.0). lalaoopybee, for their lovely tube shader. Günter Woigk, Juan Carlos González Amestoy and David Colmenero for their floppy sound recordings. Sean Middleditch for their gamepad library (MIT). joric for their irc client (PD). David Reid and Lieff for their mp3 decoding library (PD). Steve John for their waveform display code (MIT). Simon Owen for their LensKey source code. Manuel Sainz de Baranda y Goñi (redcode) for their accurate Z80 core (LGPL licensed). Sam Lantinga and contributors, for SDL3 (Zlib licensed). EMMIR for their PAL-CRT composite decoder. Richard Dymond for SkoolKit, whose RZX player and contention model were our references. Weiv and TheMartian for their research on the snow effect. Loup Vaillant for their Monocypher library (BSD-2 or CC0). Romantic Robot for their Multiface ROMs. The ZXDB devs. The ZX Spectrum Discord folks. All the ZX community!
+Andre Weissflog, for their many single-header libraries! (Zlib licensed). Peter Sovietov and wermipls, for their accurate AY chip emulator (MIT licensed). lieff, for their minih264 video encoder (CC0). Ulrich Doewich and Colin Pitrat, for their uPD765A floppy disk controller (GPL licensed). Marat Fayzullin for their WD1793/FDI controllers (Proprietary). Sergey Bulba for their ay2sna tool (Public Domain). Potapov Vsevolod Viktorovich for their rusfaq website. Andrew Owen and Geoff Wearmouth for their custom ROMs. Simon Owen for their DSK technical websites. Santiago Romero, Philip Kendall, James McKay for their FOSS emulators. Damian Vila for their BESCII truetype font (CC-1.0). lalaoopybee, for their lovely tube shader. Günter Woigk, Juan Carlos González Amestoy and David Colmenero for their floppy sound recordings. Sean Middleditch for their gamepad library (MIT). joric for their irc client (PD). David Reid and Lieff for their mp3 decoding library (PD). Steve John for their waveform display code (MIT). Simon Owen for their LensKey source code. Manuel Sainz de Baranda y Goñi (redcode) for their accurate Z80 core (LGPL licensed). Sam Lantinga and contributors, for SDL3 (Zlib licensed). EMMIR for their PAL-CRT composite decoder. Richard Dymond for SkoolKit, whose RZX player and contention model were our references. Weiv and TheMartian for their research on the snow effect. Loup Vaillant for their Monocypher library (BSD-2 or CC0). Romantic Robot for their Multiface ROMs. The ZXDB devs. The ZX Spectrum Discord folks. All the ZX community!
 
 Special thanks to zjoYkileR, ZXGuesser, Beginner, arjun, ref and LaesQ! :D
 

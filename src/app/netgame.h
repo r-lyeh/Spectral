@@ -3,12 +3,12 @@
 // inputs of both players are merged, as if both were sitting at the same Spectrum: keyboards are a single one, and so are
 // joysticks. so players should use different keys/joysticks, as they would do in 1985.
 
-enum { NETGAME_VERSION = 5, NETGAME_SLOT = 11 }; // quicksave slots
+enum { NETGAME_VERSION = 6, NETGAME_SLOT = 11 }; // quicksave slots
 
 // options that change the behavior of the machine must be the same in both ends. we restore yours when session is over
 #define NETGAME_OPTIONS(X) \
     X(ZX_TURBOROM) X(ZX_KLMODE) X(ZX_ULAPLUS) X(ZX_MOUSE) X(ZX_AUTOPLAY) X(ZX_AUTOSTOP) X(ZX_FLASHLOAD) X(ZX_MULTIFACE) \
-    X(ZX_DISCIPLE) X(ZX_AUTOLOCALE) X(ZX_AUTOLOAD) X(ZX_HAL10H8) X(ZX_TURBOSOUND) X(ZX_AY) X(ZX_FASTZ80)
+    X(ZX_DISCIPLE) X(ZX_AUTOLOCALE) X(ZX_AUTOLOAD) X(ZX_HAL10H8) X(ZX_TURBOSOUND) X(ZX_AY) X(ZX_FASTZ80) X(ZX_LATE)
 
 enum { NETGAME_PATCHES = 1
     #define X(opt) +1

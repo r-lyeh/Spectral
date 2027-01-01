@@ -249,7 +249,10 @@ if "%1"=="rel" (
     del *.ilk 1>nul 2>nul
     del *.pdb 1>nul 2>nul
 
-    exit /b
+    rem extension for Claude desktop has a copy of the .exe: keep both in sync. build is fine even if this fails
+    if exist Spectral.exe call make mcpb || echo warning: Spectral.mcpb is not updated
+
+    exit /b 0
 )
 
 where /q cl.exe || call "%VS170COMNTOOLS%/../../VC/Auxiliary/Build/vcvarsx86_amd64.bat" >nul 2>nul
@@ -324,7 +327,7 @@ ping -n 2 -w 1500 localhost > nul && rem wait 1s between 2 consecutive pings, so
 where /q rcedit-x64 || curl -LO https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe
 where /q rcedit-x64 && ^
 rcedit-x64 "Spectral.exe" --set-file-version "!year!.!month!.!today!.!today!!month!" && ^
-rcedit-x64 "Spectral.exe" --set-product-version "2.01" && ^
+rcedit-x64 "Spectral.exe" --set-product-version "2.02" && ^
 rcedit-x64 "Spectral.exe" --set-icon src\res\img\noto_1f47b.ico || goto error
 
 if "%__DOTNET_PREFERRED_BITNESS%"=="32" (

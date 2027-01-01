@@ -39,6 +39,21 @@ static struct {
     uint32_t when;       // T-states of next bus accesses
 } cpu_bus;
 
+// most of the T-states cannot be noticed by anyone: they are added up here, and machine runs all of them at once later.
+// zx_settle() brings the machine up to date. it has to be called before reading or changing anything that depends on time.
+static struct {
+    int owed;            // T-states that machine did not run yet
+    int room;            // how many more could wait: up to next change of ULA segment or INT line
+    byte stops[4];       // true if ULA may stop the CPU when address bus points to this 16K page
+} lazy;
+void zx_settle(void);
+
+static inline void cpu_ticks(int n) { // same as zx_ticks()
+    if( n <= lazy.room && (bus_ctl == BUS_HOLD || !lazy.stops[bus_addr >> 14]) ) lazy.owed += n, lazy.room -= n;
+    else zx_ticks(n);
+}
+
+int late_in; // address of last keyboard read. see: late_loop()
 int ula_snows(byte i); // true if refresh cycles disturb the ULA
 void ula_latch(word addr, byte value); // byte stays in the floating bus of +2A/+3
 
@@ -53,7 +68,7 @@ static void cpu_advance(int to) { // to T-state, relative to current M1 cycle
             if( ula_snows(cpu_bus.i) ) bus_ctl = BUS_REFRESH, stop = cpu_bus.pos + 1;
         }
         if( bus_ctl == BUS_REFRESH ) zx_tick();
-        else zx_ticks(stop - cpu_bus.pos);
+        else cpu_ticks(stop - cpu_bus.pos);
         cpu_bus.pos = stop;
     }
 }
@@ -61,12 +76,13 @@ static void cpu_next_access(word addr, byte ctl, int late) { // z80_timing[] tel
     int T2 = (cpu_bus.when & 255) - late;
     cpu_bus.when >>= 8;
     cpu_advance(T2 - 2);
-    bus_addr = addr, bus_ctl = ctl, zx_tick();
+    bus_addr = addr, bus_ctl = ctl;
+    if( ctl == BUS_MREQ ) cpu_ticks(1); else zx_tick();
     cpu_bus.pos = T2 - 1;
 }
 static void cpu_mem_access(word addr) {
     cpu_next_access(addr, BUS_MREQ, 0);
-    bus_ctl = BUS_HOLD, zx_tick();
+    bus_ctl = BUS_HOLD, cpu_ticks(1);
     cpu_bus.pos++, cpu_bus.hold = cpu_bus.pos + 1; // T3
 }
 static void cpu_port_access(word port) { // T2
@@ -77,7 +93,7 @@ static void cpu_port_access(word port) { // T2
 static uint8_t cpu_cb_opcode(void *_, uint16_t addr) {
     if( cpu_bus.m1s++ ) { // after a prefix
         cpu_advance(3), cpu_bus.used += 4, cpu_bus.pos = 0;
-        bus_addr = addr, bus_ctl = BUS_MREQ, zx_tick();
+        bus_addr = addr, bus_ctl = BUS_MREQ, cpu_ticks(1);
     }
     cpu_bus.i = cpu.i, cpu_bus.r = cpu.r;
     ++cpu_fetches;
@@ -109,16 +125,20 @@ static uint8_t cpu_cb_operand(void *_, uint16_t addr) {
 }
 static void cpu_cb_write(void *_, uint16_t addr, uint8_t value) {
     cpu_mem_access(addr);
+    zx_settle(); // it may be in the screen
     zx_mem_write(addr, value); ula_latch(addr, value);
 }
 static uint8_t cpu_cb_in(void *_, uint16_t port) {
     cpu_next_access(port, BUS_IORQ, 1);
     cpu_port_access(port);
     cpu_advance(cpu_bus.pos + 2); // data is sampled during last T-state. this matters for the floating bus
+    zx_settle();
+    if( !(port & 1) ) late_in = PC(cpu);
     return inport(port);
 }
 static void cpu_cb_out(void *_, uint16_t port, uint8_t value) {
     cpu_next_access(port, BUS_IORQ, 0);
+    zx_settle();
     outport(port, value); // before ULA has a chance to stop T2
     cpu_port_access(port);
 }
@@ -177,7 +197,7 @@ void zx_cpu_step(void) { // runs a single instruction, or interrupt response, or
     int ack = irq && cpu.iff1 && cpu.resume != Z80_RESUME_XY && cpu.data.uint8_array[0] != 0xFB;
     bus_addr = PC(cpu) + (cpu.resume == Z80_RESUME_XY); // while halted, it keeps on reading the address after HALT. see: halt2int test
     bus_ctl = ack ? BUS_HOLD : BUS_MREQ;
-    zx_tick();
+    cpu_ticks(1);
 
     if( cpu.resume != Z80_RESUME_XY ) cpu_bus.set = 0;
     cpu_bus.pos = cpu_bus.used = cpu_bus.m1s = 0;
@@ -187,7 +207,7 @@ void zx_cpu_step(void) { // runs a single instruction, or interrupt response, or
 
     // flashload: LD-BYTES in ROM calls LD-EDGE-1 at 0x056C. load whole tape block at once, and skip loader
     if( PC(cpu) == 0x056C && cpu.resume == 0 && !(irq && cpu.iff1) ) if( zx_mem_peek(0x056C) == 0xCD ) {
-        PC(cpu) = 0x056C + 1;
+        PC(cpu) = 0x056C + 1, zx_settle();
         if( rom_patch_trap() ) { cpu_advance(3); return; }
         PC(cpu) = 0x056C;
     }

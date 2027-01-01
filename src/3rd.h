@@ -25,8 +25,6 @@
 #undef TK_RETURN
 #endif
 
-#include "video/3rd_jompeg.h"
-
 // network. uudp.h and monocypher are unmodified copies from https://github.com/r-lyeh (udp2 project)
 #pragma push_macro("printf")
 #ifdef printf

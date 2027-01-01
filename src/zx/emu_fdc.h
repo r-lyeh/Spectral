@@ -96,6 +96,7 @@ unsigned char* sector_getDataForWrite(t_sector *s) {
 }
 
 static t_sector *last_sector_hit = 0; // for speedlock
+static int fdc_num_marked(void); // marked sectors in current track
 
 unsigned char* sector_getDataForRead(t_sector *s, int *checksum_ok) {
   s->weak_read_version = (s->weak_read_version + 1) % s->weak_versions;
@@ -108,8 +109,9 @@ unsigned char* sector_getDataForRead(t_sector *s, int *checksum_ok) {
 #if NDEBUG <= 0
       printf("%p %d %x %x\n", s, hits, *(uint32_t*)s->CHRN, *(uint32_t*)s->flags );
 #endif
+      // games that mark all of their sectors as deleted are not protected. see: italy 1990 (erbe)
       if( *(uint32_t*)s->CHRN >= 0x2020000 )
-      if( *(uint32_t*)s->flags == 0x4000 || *(uint32_t*)s->flags == 0x2020 )
+      if( (*(uint32_t*)s->flags == 0x4000 && fdc_num_marked() == 1) || *(uint32_t*)s->flags == 0x2020 )
       if( hits > 0 ) {
          static byte buf[512]; assert(s->size <= 512);
          memcpy(buf, &s->data[s->weak_read_version*s->size], s->size);
@@ -204,7 +206,8 @@ dword dwBytesTransferred = 0;
 #define RES_N     6
 
 #define OVERRUN_TIMEOUT (128*4)
-#define INITIAL_TIMEOUT (OVERRUN_TIMEOUT*4)
+#define INITIAL_TIMEOUT 354690 // 100 ms: on average, sector is half a turn away. cesare does other things before reading
+#define NEXT_TIMEOUT    12400  // 3.5 ms: gap between two sectors
 
 void fdc_specify();
 void fdc_drvstat();
@@ -255,6 +258,7 @@ struct t_drive driveA;
 struct t_drive driveB;
 struct t_drive *active_drive; // reference to the currently selected drive
 t_track *active_track; // reference to the currently selected track, of the active_drive
+static int fdc_num_marked(void) { int n = 0; for( unsigned i = 0; i < active_track->sectors; ++i ) n += !!active_track->sector[i].flags[1]; return n; }
 dword read_status_delay = 0;
 
 
@@ -648,7 +652,7 @@ void fdc_write_data(byte val)
                if ((fdc.flags & SCAN_flag)) { // processing any of the scan commands?
                   if ((fdc.flags & SCANFAILED_flag) && (fdc.command[CMD_R] != fdc.command[CMD_EOT])) {
                      fdc.command[CMD_R] += fdc.command[CMD_STP]; // advance to next sector
-                     cmd_scan();
+                     cmd_scan(), fdc.timeout = NEXT_TIMEOUT;
                   }
                   else {
                      if ((fdc.flags & SCANFAILED_flag)) {
@@ -698,7 +702,7 @@ void fdc_write_data(byte val)
                }
                else if (fdc.command[CMD_R] != fdc.command[CMD_EOT]) { // haven't reached End of Track?
                   fdc.command[CMD_R]++; // advance to next sector
-                  cmd_write();
+                  cmd_write(), fdc.timeout = NEXT_TIMEOUT;
                }
                else {
                   active_drive->altered = true; // indicate that the image has been modified
@@ -790,7 +794,7 @@ byte fdc_read_data()
                              active_drive->track_hook(active_drive);  // update flakey data
                         }
                         fdc.command[CMD_R]++; // advance to next sector
-                        cmd_readtrk();
+                        cmd_readtrk(), fdc.timeout = NEXT_TIMEOUT;
                      }
                      else {
                         LOAD_RESULT_WITH_STATUS
@@ -804,7 +808,7 @@ byte fdc_read_data()
                      if (!((fdc.result[RES_ST1] & 0x31) || (fdc.result[RES_ST2] & 0x21))) { // no error bits set?
                         if (fdc.command[CMD_R] != fdc.command[CMD_EOT]) { // haven't reached End of Track?
                            fdc.command[CMD_R]++; // advance to next sector
-                           cmd_read();
+                           cmd_read(), fdc.timeout = NEXT_TIMEOUT;
                         }
                         else {
                            LOAD_RESULT_WITH_STATUS
@@ -1203,10 +1207,15 @@ void fdc_tick(int TS) {
    if( fdc.phase == EXEC_PHASE ) {
       fdc.timeout -= TS;
       if (fdc.timeout <= 0) {
-         fdc.flags |= OVERRUN_flag;
-         if (fdc.cmd_direction == FDC_TO_CPU) {
-            fdc_read_data();
+         if (fdc.cmd_direction == FDC_TO_CPU) { // nobody is reading: give up at once. alien storm.dsk wants a part of a sector, then waits for this
+            active_drive->current_sector++;
+            fdc.flags &= ~OVERRUN_flag;
+            fdc.result[RES_ST0] |= 0x40; // AT
+            fdc.result[RES_ST1] |= 0x10; // Overrun
+            LOAD_RESULT_WITH_CHRN
+            fdc.phase = RESULT_PHASE;
          } else {
+            fdc.flags |= OVERRUN_flag;
             fdc_write_data(0xff);
          }
       }

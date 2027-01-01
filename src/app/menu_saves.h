@@ -259,7 +259,7 @@ static void menu_page_saves() {
     int cells = 1 + num_saves, x0 = (_320 - cols * CELL_W) / 2, y0 = MENU_TOP + 2, *s = &menu.sel[PG_SAVES], *top = &menu.scroll[PG_SAVES], old = *s;
     int bottom = menu_height() - 21, rows = (bottom - y0) / CELL_H, total = (cells + cols - 1) / cols, slots = (total > rows ? total : rows) * cols;
 
-    // arrows: a grid of pictures, and three options below
+    // arrows: a grid of pictures, and a few options below
     if( *s < cells ) {
         if( menu.left ) --*s; if( menu.right ) ++*s;
         if( menu.up ) *s -= *s >= cols ? cols : 0;
@@ -267,8 +267,8 @@ static void menu_page_saves() {
         if( menu.right && *s == cells ) --*s;
     }
     else if( menu.up ) *s = cells - 1;
-    else *s = CLAMP(*s + menu.right - menu.left, cells, cells + 3);
-    *s = CLAMP(*s, 0, cells + 3);
+    else *s = CLAMP(*s + menu.right - menu.left, cells, cells + 4);
+    *s = CLAMP(*s, 0, cells + 4);
     if( *s != old && *s < cells ) { if( *top > *s / cols ) *top = *s / cols; if( *top < *s / cols - rows + 1 ) *top = *s / cols - rows + 1; }
     if( menu.wheel ) *top += menu.wheel > 0 ? -1 : 1;
     *top = CLAMP(*top, 0, total > rows ? total - rows : 0);
@@ -304,14 +304,16 @@ static void menu_page_saves() {
     }
     if( total > rows ) { int bar = rows * CELL_H, len = bar * rows / total; tigrFill(ui, _320 - 5, y0 + (bar - len) * *top / (total - rows), 2, len, ui_ff); }
 
-    int y = bottom, bw = (_320 - 20) / 4;
+    int y = bottom, bw = (_320 - 20) / 5;
     tigrFill(ui, MENU_X, y, _320 - 20, 1, ui_ff); y += 3;
-    if( menu_button(cells + 0, MENU_X,          y, bw - 2, 17, saves_every() ? IC_OK "All games" : "All games", NULL) ) { saves_all ^= 1, saves_sync(), *s = num_saves + 1; return; }
+    if( menu_button(cells + 0, MENU_X,          y, bw - 2, 17, va("%sAll%s", saves_every() ? IC_OK : "", _320 >= 400 ? " games" : ""), NULL) ) { saves_all ^= 1, saves_sync(), *s = num_saves + 1; return; }
     if( menu_button(cells + 1, MENU_X + bw,     y, bw - 2, 17, "Picture", menu_fn_for('PIC')) ) cmdkey = 'PIC', menu_tell("Picture taken.");
     if( menu_button(cells + 2, MENU_X + bw * 2, y, bw - 2, 17, record_enabled() ? "Stop" : "Video", menu_fn_for('REC')) ) cmdkey = 'REC', cmdarg = 0;
-    if( menu_button(cells + 3, MENU_X + bw * 3, y, bw,     17, "Menus", menu_shots_ui ? "On" : "Off") ) menu_shots_ui ^= 1;
+    if( menu_button(cells + 3, MENU_X + bw * 3, y, bw - 2, 17, "Menus", menu_shots_ui ? "On" : "Off") ) menu_shots_ui ^= 1;
+    if( menu_button(cells + 4, MENU_X + bw * 4, y, bw,     17, ".szx", menu_fn_for('SZX')) ) cmdkey = 'SZX';
     if( *s == cells + 0 ) menu_line("Saves of any game, or just of this one.|ENTER Change");
     if( *s == cells + 1 ) menu_line("Takes a picture, .png|ENTER Take it");
     if( *s == cells + 2 ) menu_line("Records a video, .mp4|ENTER Change");
     if( *s == cells + 3 ) menu_line("Whether menus are in pictures too.|ENTER Change");
+    if( *s == cells + 4 ) menu_line("For other emulators. No media in it.|ENTER Save");
 }

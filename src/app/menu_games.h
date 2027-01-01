@@ -97,12 +97,37 @@ static int games_match_(const char *words, const char *text, const char *end) { 
 }
 static int games_match(const char *text, const char *end) { return games_match_(G.search, text, end); }
 
-// "genre:gambling" and "tag:sinclair basic" look only in there. these take everything until next one, so other words go first: "horse genre:gambling"
-static const char *games_keys[] = { "genre:", "tag:" };
+// "genre:gambling" and "tag:sinclair basic" look only in there. "author:" looks for people and companies, and "press:8.11" for that very score. these take everything until next one, so other words go first: "horse genre:gambling"
+static const char *games_keys[] = { "genre:", "tag:", "author:", "press:" };
 static char *games_key(char *text) { // first one found, if any
     char *first = NULL;
     for( int k = 0; k < countof(games_keys); ++k ) { char *p = (char*)strstri(text, games_keys[k]); if( p && (!first || p < first) ) first = p; }
     return first;
+}
+static void games_mark(int x, int y, rgba color, const char *text) { // underlines the words that were searched
+    char s[64]; snprintf(s, sizeof(s), "%s", G.search);
+    char *key = games_key(s); if( key ) *key = 0;
+    for( char *p = s; *p; ++p ) *p = games_lower((byte)*p);
+    for( char *w = strtok(s, " "); w; w = strtok(NULL, " ") )
+        for( int n = strlen(w), i = 0; text[i]; ++i )
+            if( games_has(text + i, text + i + n, w, n) ) tigrFill(ui, x + menu_width(va("%.*s", i, text)), y + 9, menu_width(w) - 1, 1, color == menu_black() ? ui_00 : ui_ff);
+}
+static const char *games_why(const char *entry, const char *title) { // what was found, if it cannot be seen in the title nor in the year: company, other title, or author
+    char s[64]; snprintf(s, sizeof(s), "%s", G.search);
+    char *key = games_key(s); if( key ) *key = 0;
+    for( char *p = s; *p; ++p ) *p = games_lower((byte)*p);
+    const char *year = zx_text(entry, ZX_YEAR), *authors = strstr(entry, "\n@"), *end = strstr(entry, "\n/"); if( !authors ) authors = "";
+    for( char *w = strtok(s, " "); w; w = strtok(NULL, " ") ) {
+        int n = strlen(w);
+        if( games_has(title, title + strlen(title), w, n) || games_has(year, year + strlen(year), w, n) ) continue;
+        const char *fields[] = { zx_text(entry, ZX_BRAND), zx_text(entry, ZX_ALIAS), menu_clean(va("%.*s", (int)(end > authors ? end - authors : strlen(authors)), authors)) };
+        for( int i = 0; i < countof(fields); ++i )
+            for( const char *t = fields[i], *from = t; *t; ++t ) { // from the word where it is
+                if( t > fields[i] && strchr(" @(", t[-1]) ) from = t;
+                if( games_has(t, t + n, w, n) ) return va("%.*s", (int)strcspn(from, "@()"), from);
+            }
+    }
+    return "";
 }
 static int games_online() { // is there anything of ZXDB to list?
     return zxdb_loaded() && (ZX_BROWSER || ZX_DEMOS);
@@ -114,16 +139,21 @@ static const char *games_kind(int next) { // what is listed now, or what is next
     if( next ) return !ZX_DEMOS ? "games and demos" : ZX_BROWSER ? "only demos" : "only games";
     return !ZX_DEMOS ? "Only games." : ZX_BROWSER ? "Games and demos." : "Only demos.";
 }
+static int games_asks(const char *word) { // is this special word there? alone, and not in the name of somebody: "author:jeremiah" is not "mia"
+    const char *at = strstri(G.search, word), *key = at ? games_key(G.search) : NULL; int n = strlen(word);
+    for( ; at && (!key || at < key); at = strstri(at + 1, word) ) if( (at == G.search || at[-1] == ' ') && (!at[n] || at[n] == ' ') ) return 1;
+    return 0;
+}
 static int games_match_zxdb(const char *entry) {
     const char *head = strchr(entry, '|'), *end = strstr(entry, "\n/"); // everything but id and downloads
     if( !head ) return 0;
     if( !end ) end = entry + strlen(entry);
     int len; const char *avail = zx_field(entry, ZX_MODEL, &len);
     int is_xxx = avail[0] && avail[1] == 'X', is_mia = !strchr("ARD", avail[0]); // missing, for sale, never released... (A)vailable, (R)ecovered, (D)enied
-    int xxx = !!strstri(G.search, "xxx"), mia = !!strstri(G.search, "mia");
+    int xxx = games_asks("xxx"), mia = games_asks("mia");
     if( G.tab != TAB_ALL ) { if( (xxx && !is_xxx) || (mia && !is_mia) ) return 0; }
     else if( xxx != is_xxx || (mia ? !is_mia : is_mia && !G.search[0]) ) return 0; // missing ones are listed only when looking for them
-    if( strstri(G.search, "rzx") && !strstr(entry, "|63|") ) return 0; // only the ones that have replays
+    if( games_asks("rzx") && !strstr(entry, "|63|") ) return 0; // only the ones that have replays
     if( G.tab == TAB_ALL && !(ZX_BROWSER && ZX_DEMOS) ) {
         const char *genre = zx_field(entry, ZX_GENRE, &len); while( isdigit((byte)*genre) ) ++genre;
         int is_demo = !strncmp(genre, "Demoscene", 9);
@@ -132,13 +162,14 @@ static int games_match_zxdb(const char *entry) {
     }
     char words[64]; snprintf(words, sizeof(words), "%s", G.search);
     for( char *key; (key = games_key(words)) != NULL; ) {
-        char value[64]; int is_genre = !strncasecmp(key, "genre", 5), n = 0;
+        char value[64]; int kind = *key | 32, n = 0; // g,t,a,p
         char *from = strchr(key, ':') + 1, *to = games_key(from); if( !to ) to = from + strlen(from);
         while( from < to && *from == ' ' ) ++from;
         while( from + n < to ) value[n] = games_lower((byte)from[n]), ++n;
         while( n && value[n-1] == ' ' ) --n;
-        const char *field = zx_field(entry, is_genre ? ZX_GENRE : ZX_TAGS, &len);
-        if( n && !games_has(field, field + len, value, n) ) return 0;
+        const char *field = zx_field(entry, kind == 'g' ? ZX_GENRE : kind == 'p' ? ZX_PRESS : kind == 'a' ? ZX_BRAND : ZX_TAGS, &len), *people = strstr(entry, "\n@");
+        if( n && !(kind == 'p' ? len == n && !strncmp(field, value, n) : games_has(field, field + len, value, n)) )
+            if( kind != 'a' || !people || people > end || !games_has(people, end, value, n) ) return 0;
         memmove(key, to, strlen(to) + 1);
     }
     return games_match_(words, head, end);
@@ -465,12 +496,24 @@ static void menu_page_games() {
             int tx = cx + (file ? 18 : 40);
             const char *year = it->entry ? zx_text(it->entry, ZX_YEAR) : "";
             int tw = cx + cw - 4 - tx - (it->entry ? 34 : 0), wide = it->entry && tw > 420; // full screen: there is room for more columns
-            menu_print(tx, ty, ink, menu_fit(games_title(it), wide ? tw * 45 / 100 - 8 : tw));
+            int find = it->entry && G.search[0], room = wide ? tw * 45 / 100 - 8 : tw;
+            char full[256]; snprintf(full, sizeof(full), "%s", games_title(it));
+            const char *name = full, *why = find && !wide ? games_why(it->entry, name) : ""; int ww = 0;
+            if( why[0] ) { // whole text if there is space, or first word of it
+                int left = room - menu_width(name) - MENU_CHR;
+                if( left < menu_width(why) ) why = va("%.*s", (int)strcspn(why, " "), why);
+                ww = CLAMP(menu_width(why), 0, room / 2);
+            }
+            name = menu_fit(name, room - (ww ? ww + MENU_CHR : 0)), menu_print(tx, ty, ink, name);
+            if( find ) games_mark(tx, ty, ink, name);
+            if( ww ) { int wx = tx + menu_width(name) + MENU_CHR; why = menu_fit(why, ww), menu_print(wx, ty, on ? ink : menu_gray(), why), games_mark(wx, ty, ink, why); }
             if( wide ) {
-                menu_print(tx + tw * 45 / 100, ty, on ? ink : menu_gray(), menu_fit(zx_text(it->entry, ZX_BRAND), tw * 25 / 100 - 8));
+                const char *brand = menu_fit(zx_text(it->entry, ZX_BRAND), tw * 25 / 100 - 8);
+                menu_print(tx + tw * 45 / 100, ty, on ? ink : menu_gray(), brand); if( find ) games_mark(tx + tw * 45 / 100, ty, ink, brand);
                 menu_print(tx + tw * 70 / 100, ty, on ? ink : menu_gray(), menu_fit(zx_text(it->entry, ZX_GENRE), tw * 30 / 100 - 8));
             }
             if( year[0] ) menu_print_right(cx + cw - 4, ty, on ? ink : menu_gray(), year);
+            if( year[0] && find ) games_mark(cx + cw - 4 - menu_width(year), ty, ink, year);
             if( games_loaded(it) && ZXFlashFlag ) ui_rect(ui, cx, cy, cx + cw - 1, cy + h_[0] - 1);
         } else {
             int pw = 256 >> v, ph = 192 >> v, px = cx + (cw - pw) / 2, py = cy + 3, plen = 0;
@@ -982,16 +1025,23 @@ static void menu_page_replays() {
     menu_end();
 }
 
-static void menu_fact(const char *name, const char *value, int link) {
+static int menu_find(int x, int y, const char *text, const char *key, const char *value) { // text is a link to the games that share the value. returns 1 if clicked
+    int w = menu_width(text), hover = menu_inside(x, y - 1, w, 11) && !num_options;
+    menu_print(x, y, menu_white(), text);
+    tigrFill(ui, x, y + 9, w, 1, hover ? ui_ff : menu_mix(30));
+    if( !hover ) return 0;
+    mouse_cursor(2); menu_line(va("More games: %s", menu_clean(value)));
+    if( !menu.click ) return 0;
+    char find[64]; snprintf(find, sizeof(find), "%s%s", key, value); for( char *c = find; *key && *c; ++c ) *c = games_lower((byte)*c);
+    menu.click = 0, games_go(TAB_ALL, 0, find), menu_open(PG_GAMES);
+    return 1;
+}
+static void menu_fact(const char *name, const char *value, const char *link) { // link: NULL if it is not one, or the key to search with
     if( !value || !value[0] || menu_side_y > menu_height() - 12 ) return;
-    int x = MENU_W + 58, y = menu_side_y, w = _320 - x - 6;
+    int x = MENU_W + 58, y = menu_side_y, w = _320 - 6 - x;
     menu_print(MENU_W + 16, y, menu_gray(), name);
-    if( link ) menu_print(x, y, menu_white(), menu_fit(value, w)), menu_side_y += 11;
+    if( link ) { menu_side_y += 11; menu_find(x, y, menu_fit(value, w), link, value); }
     else menu_side_y = menu_wrap(x, y, w, menu_white(), value, 1) + 2;
-    if( link ) {
-        tigrFill(ui, x, y + 9, menu_width(menu_fit(value, w)), 1, ui_ff);
-        if( menu_inside(x, y, w, menu_side_y - y) ) { mouse_cursor(2); menu_line(va("More games: %s", value)); if( menu.click ) games_go(TAB_ALL, 0, value), menu_open(PG_GAMES); }
-    }
 }
 static void menu_fact_links(const char *name, const char *key, const char *values, const char *separators) { // each value is a link
     if( !values || !values[0] || menu_side_y > menu_height() - 12 ) return;
@@ -1002,19 +1052,34 @@ static void menu_fact_links(const char *name, const char *key, const char *value
         int n = strcspn(t, separators); if( !n ) break;
         const char *value = menu_fit(menu_clean(va("%.*s", n, t)), right - left); int w = menu_width(value);
         if( x > left && x + w > right ) { x = left, menu_side_y += 11; if( menu_side_y > menu_height() - 12 ) return; }
-        int y = menu_side_y, hover = menu_inside(x, y - 1, w, 11) && !num_options;
-        menu_print(x, y, menu_white(), value);
-        tigrFill(ui, x, y + 9, w, 1, hover ? ui_ff : menu_mix(30));
-        if( hover ) {
-            mouse_cursor(2); menu_line(va("More games: %s", menu_clean(va("%.*s", n, t))));
-            if( menu.click ) {
-                char find[64]; snprintf(find, sizeof(find), "%s%.*s", key, n, t); for( char *c = find; *c; ++c ) *c = games_lower((byte)*c);
-                menu.click = 0, games_go(TAB_ALL, 0, find), menu_open(PG_GAMES); return;
-            }
-        }
+        if( menu_find(x, menu_side_y, value, key, va("%.*s", n, t)) ) return;
         x += w + 9, t += n;
     }
     menu_side_y += 13;
+}
+static void menu_fact_team() { // a line for each one: "Paul Owens (Sensible Software), Code". people and companies are links
+    int left = MENU_W + 58, right = _320 - 6;
+    for( int i = 0; i < countof(menu_game.authors) && menu_game.authors[i]; ++i ) {
+        const char *a = menu_game.authors[i];
+        const char *role = *a == 'C' ? "Code" : *a == 'D' ? "Design" : *a == 'G' ? "Graphics" : *a == 'A' ? "Inlay" : *a == 'V' ? "Levels" : *a == 'S' ? "Screen" : *a == 'T' ? "Translation" : *a == 'M' ? "Music" : *a == 'X' ? "Sound" : *a == 'W' ? "Story" : "";
+        if( menu_side_y > menu_height() - 12 ) return;
+        if( !i ) menu_print(MENU_W + 16, menu_side_y, menu_gray(), "Team");
+        char who[128]; snprintf(who, sizeof(who), "%s", a + 1); int n = strlen(who);
+        char *firm = n && who[n-1] == ')' ? strchr(who, '(') : NULL; if( firm ) who[n-1] = 0, *firm++ = 0;
+        n = strlen(who); while( n && who[n-1] == ' ' ) who[--n] = 0;
+
+        int x = left;
+        const char *t = menu_fit(menu_clean(who), right - x);
+        if( who[0] ) { if( menu_find(x, menu_side_y, t, "author:", who) ) return; x += menu_width(t) + MENU_CHR; }
+        if( firm && firm[0] ) {
+            t = menu_fit(menu_clean(firm), right - left);
+            if( x > left && x + menu_width(t) > right ) { x = left, menu_side_y += 11; if( menu_side_y > menu_height() - 12 ) return; }
+            if( menu_find(x, menu_side_y, t, "author:", firm) ) return;
+            x += menu_width(t) + MENU_CHR;
+        }
+        if( role[0] && x + menu_width(role) <= right ) menu_print(x, menu_side_y, menu_gray(), role);
+        menu_side_y += 11;
+    }
 }
 static void menu_page_game() {
     int loaded = menu_game_is_loaded(), db = !!menu_game.tok;
@@ -1078,23 +1143,16 @@ static void menu_page_game() {
         if( menu.click ) menu.click = 0, menu_fetch(FETCH_SCREEN);
     }
     menu_side_y += 103;
-    char team[256] = "";
-    for( int i = 0; i < countof(menu_game.authors) && menu_game.authors[i]; ++i ) {
-        const char *a = menu_game.authors[i];
-        const char *role = *a == 'C' ? "Code" : *a == 'D' ? "Design" : *a == 'G' ? "Graphics" : *a == 'A' ? "Inlay" : *a == 'V' ? "Levels" : *a == 'S' ? "Screen" : *a == 'T' ? "Translation" : *a == 'M' ? "Music" : *a == 'X' ? "Sound" : *a == 'W' ? "Story" : "";
-        const char *t = va("%s%s%s%s", team[0] ? "\n" : "", menu_clean(a+1), role[0] ? ", " : "", role);
-        if( strlen(team) + strlen(t) < sizeof(team) ) strcat(team, t);
-    }
     const char *entry = zx_entry(atoi(menu_game.ids[0]));
     if( !entry ) return;
-    menu_fact("Year", zx_text(entry, ZX_YEAR), 1);
-    menu_fact("Brand", zx_text(entry, ZX_BRAND), 1);
+    menu_fact("Year", zx_text(entry, ZX_YEAR), "");
+    menu_fact("Brand", zx_text(entry, ZX_BRAND), "");
     menu_fact_links("Genre", "genre:", zx_text(entry, ZX_GENRE), ":");
     menu_fact("Model", zx_text(entry, ZX_MODEL), 0);
     menu_fact("Alias", zx_text(entry, ZX_ALIAS), 0);
-    menu_fact("Press", zx_text(entry, ZX_PRESS), 0);
+    menu_fact("Press", zx_text(entry, ZX_PRESS), "press:");
     menu_fact("ZXDB", va("#%s", menu_game.ids[0]), 0);
     menu_fact_links("Tags", "tag:", menu_game.ids[8], "#"); // "#Tag#Other tag"
-    menu_fact("Team", team, 0);
+    menu_fact_team();
 }
 #undef G

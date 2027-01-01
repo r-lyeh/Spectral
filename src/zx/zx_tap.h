@@ -105,9 +105,8 @@ void tape_render_polarity(unsigned level) {
 void tape_render_pilot(float count, float pulse) { // Used to be x1.0250 for longer pilots
     if( tape_index_mark < 0 && count > 100 ) tape_index_mark = voc_len;
     if( pulse != PILOT ) tape_issue2 |= ((unsigned)count) & 1; // detect tape polarity: odd/even. exclude standard pilots
-#if !ALT_TIMINGS
-    pulse *= 1.05; // Italy 1990 (Winners Edition), Express Raider
-#endif
+    // used to be 5% longer, for Italy 1990 (Winners Edition) and Express Raider. but stripes in border were wrong then (#83).
+    // do not add pulses either: speedlock counts them (arkanoid, short circuit, terra cresta)
     // Untouchables(Hitsquad), Lightforce, ATF, TT Racer, Explorer(EDS)
     tape_push("pilot", tape_level, count, pulse); // pi(l)ot
 }
@@ -264,12 +263,9 @@ struct tape_block mic_read_tapeblock(int voc_pos) {
     if( q.debug == 'l' /* && tape_issue2 */ )
         q.count = issue2 ? q.count | 1 : q.count & ~1;
 
-    // Tape compensation for 128k/+2/+2a/+3 models. Canonical value would be 70908/69888 (1%)
-    // Used to be 1.025 or 1.03 for me, though. not turborom friendly
-#if !ALT_TIMINGS
-    float scale = ZX > 48 && !ZX_PENTAGON ? 70908 / 69888. : 1.0;
-    //q.units *= scale;
-#endif
+    // times in tapes are for a 3.5 MHz clock. 128K/+2/+2A/+3 are a 1.3% faster, and a cassette does not know: pulses take more T-states there.
+    // stripes in border roll slowly because of that, as in 48K (#83). only for pilots: data should do the same, but then Italy 1990 (Winners Edition) fails
+    if( q.debug == 'l' && ZX > 48 && !ZX_PENTAGON && !(has_turbo_rom() && loading_from_rom()) ) q.units = q.units * 1.0134 + 0.5;
 
     // convert normal to turbo block, if needed
     if( has_turbo_rom() && loading_from_rom() ) {

@@ -251,6 +251,73 @@ int import_disciple(FILE *fp) {
     if( fread(head, sizeof(head), 1, fp) != 1 || head[0] != 'D' || head[1] != 'I' ) return 0;
     if( fread(disciple_page, sizeof(disciple_page), 1, fp) != 1 ) return 0;
     ZX_DISCIPLE = head[2], disciple_enabled = head[3], disciple_active = head[4], disciple_memswap = head[5], disciple_control = head[6], disciple_printer = head[7];
-    if( disciple_enabled ) disciple_map();
+    disciple_wait = 0; if( disciple_enabled ) disciple_map();
     return 1;
+}
+
+// .szx writer. see szx_load() in zx_sna.h ------------------------------------
+
+static int szx_block(FILE *fp, const char *id, const void *data, unsigned len) {
+    byte head[8] = { id[0],id[1],id[2],id[3], len,len>>8,len>>16,len>>24 };
+    return fwrite(head, 8, 1, fp) == 1 && fwrite(data, len, 1, fp) == 1;
+}
+int szx_save(FILE *fp, const char *creator, int major, int minor) { // what machine is doing now. to be called between frames
+    if( !fp ) return 0;
+    #define put8(x)  *p++ = (byte)(x)
+    #define put16_(x) ((p[0] = (byte)(x), p[1] = (byte)((x) >> 8)), p += 2)
+    static byte buf[3 + 16384 + 256]; byte *p;
+
+    // v1.5. early timings
+    int machine = ZX_PENTAGON ? 7 : ZX == 16 ? 0 : ZX == 48 ? 1 : ZX == 128 ? 2 : ZX == 200 ? 3 : ZX == 210 ? 4 : 5;
+    byte head[8] = { 'Z','X','S','T', 1,5, machine, 0 };
+    int ok = fwrite(head, 8, 1, fp) == 1;
+
+    p = buf; memset(buf, 0, 32); strncpy((char*)buf, creator, 31); p += 32;
+    put16_(major); put16_(minor);
+    ok &= szx_block(fp, "CRTR", buf, p - buf);
+
+    p = buf;
+    put8(AF(cpu)); put8(AF(cpu) >> 8); put16_(BC(cpu)); put16_(DE(cpu)); put16_(HL(cpu));
+    put8(AF2(cpu)); put8(AF2(cpu) >> 8); put16_(BC2(cpu)); put16_(DE2(cpu)); put16_(HL2(cpu));
+    int pc = PC(cpu) - !!cpu.halt_line; // if halted, it is the address of HALT itself
+    put16_(IX(cpu)); put16_(IY(cpu)); put16_(SP(cpu)); put16_(pc);
+    put8(I(cpu)); put8(R(cpu)); put8(!!IFF1(cpu)); put8(!!IFF2(cpu)); put8(IM(cpu));
+    int ts = beam_tstates(), hold = 32 + 4 * (ZX == 128 || ZX == 200 || ZX_PENTAGON);
+    put16_(ts); put16_(ts >> 16); put8(ts < hold ? hold - ts : 0);
+    put8((cpu.data.uint8_array[0] == 0xFB ? 1 : 0) | (cpu.halt_line ? 2 : 0) | (cpu.q ? 4 : 0));
+    put16_(WZ(cpu));
+    ok &= szx_block(fp, "Z80R", buf, p - buf);
+
+    p = buf;
+    put8(ZXBorderColor & 7); put8(ZX >= 128 ? page128 : 0); put8(ZX >= 210 ? page2a : 0); put8(ZXBorderColor & 7); put16_(0); put16_(0);
+    ok &= szx_block(fp, "SPCR", buf, p - buf);
+
+    p = buf;
+    put16_(!!issue2); put16_(0); put8(8); // no joystick typing keys
+    ok &= szx_block(fp, "KEYB", buf, p - buf);
+
+    if( ZX >= 128 ) { // active chip only. format knows nothing about turbosound
+        p = buf;
+        put8(0); put8(ay_current_reg[turbosound]); for( int i = 0; i < 16; ++i ) put8(ay_registers[turbosound][i]);
+        ok &= szx_block(fp, "AY\0\0", buf, p - buf);
+    }
+    if( ZX_ULAPLUS && ulaplus_enabled ) {
+        p = buf;
+        put8(1); put8(ulaplus_mode << 6 | ulaplus_data); for( int i = 0; i < 64; ++i ) put8(ulaplus_registers[i]); put8(0);
+        ok &= szx_block(fp, "PLTT", buf, p - buf);
+    }
+
+    for( int i = 0; i < 8; ++i ) {
+        if( ZX == 16 ? i != 5 : ZX == 48 ? i != 0 && i != 2 && i != 5 : 0 ) continue;
+        mz_stream z = {0};
+        z.next_in = RAM_BANK(i), z.avail_in = 16384, z.next_out = buf + 3, z.avail_out = 16384;
+        int packed = mz_deflateInit(&z, 9) == MZ_OK && mz_deflate(&z, MZ_FINISH) == MZ_STREAM_END, len = packed ? z.total_out : 16384;
+        mz_deflateEnd(&z);
+        if( !packed ) memcpy(buf + 3, RAM_BANK(i), 16384); // noise. it does not get any smaller
+        p = buf; put16_(packed); put8(i);
+        ok &= szx_block(fp, "RAMP", buf, 3 + len);
+    }
+    #undef put16_
+    #undef put8
+    return ok;
 }

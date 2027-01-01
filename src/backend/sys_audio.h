@@ -26,6 +26,7 @@ int audio_write = 0;         // Write position
 int audio_read = 0;          // Read position
 
 static SDL_AudioStream *audio_stream;
+static float audio_ratio = 1;  // speed of playback
 
 void record_audio(float l, float r); // see: video/sys_ffmpeg.h
 void record_voice(float v);
@@ -35,7 +36,8 @@ static int audio_expect() {
     enum { AUDIO_LATENCY = AUDIO_BUFFERLEN/4, AUDIO_PACKET = 64 };
     if( !audio_stream ) return 0;
     int queued = SDL_GetAudioStreamQueued(audio_stream) / (sizeof(float) * AUDIO_CHANNELS);
-    int expected = AUDIO_LATENCY - queued;
+    int expected = AUDIO_LATENCY * audio_ratio - queued;
+    if( expected > AUDIO_LATENCY ) expected = AUDIO_LATENCY; // rest of them in next call
     return expected >= AUDIO_PACKET ? expected : 0;
 }
 
@@ -152,6 +154,16 @@ void audio_queue(float sample, float samples[7], int ays) {
 
         underruns = overruns = 0; // Reset counters after logging
     }
+}
+
+float audio_pace(void) { // 0.995..1.005: how fast machine should run, so buffer stays half full. clocks of both machine and audio device never match
+    if( !audio_stream ) return 1;
+    int avail_samples = (audio_write - audio_read + AUDIO_BUFFERLEN) % AUDIO_BUFFERLEN;
+    return 1 + (AUDIO_BUFFERLEN / 2 - avail_samples) * 0.01f / AUDIO_BUFFERLEN;
+}
+
+void audio_speed(float speed) { // 1: normal. machine makes more or less samples per second at other speeds, so play them faster or slower. like a tape
+    if( audio_stream && speed != audio_ratio ) SDL_SetAudioStreamFrequencyRatio(audio_stream, audio_ratio = speed);
 }
 
 void audio_idle(void) { // to be called while machine is paused: nobody queues samples then, but effects still have to be heard

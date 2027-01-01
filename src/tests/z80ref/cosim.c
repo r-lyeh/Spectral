@@ -67,6 +67,8 @@ byte zx_mem_read(word a) { put(1,'R',a,mem[1][a]); return mem[1][a]; }
 void zx_mem_write(word a, byte v) { put(1,'W',a,v); mem[1][a] = v; }
 byte inport(word p) { byte v = p * 7 + (p >> 8); --now, put(1,'I',p,v), ++now; return v; } // we sample ports 1 T-state later than ref
 int ula_snows(byte i) { return 0; }
+void ula_latch(word a, byte v) {}
+void zx_settle(void) {} // nothing waits here: lazy.room is always 0
 void outport(word p, byte v) { ++now, put(1,'O',p,v), --now; } // and write them 1 T-state earlier
 #include "zx/zx_cpu.h"
 

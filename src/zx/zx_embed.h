@@ -35,5 +35,7 @@
 #include "res/snaps/ldplus3bas"
 #include "res/snaps/ldplus3bin"
 #include "res/snaps/ldtrdos"
+#include "res/snaps/ldmgt"    // RUN just typed in 128 BASIC with a DISCiPLE. screen is clear, and disk has not been read yet
+#include "res/snaps/ldplus2mgt" // same
 //#include "res/snaps/ldusr0bas"
 //#include "res/snaps/ldusr0bin"

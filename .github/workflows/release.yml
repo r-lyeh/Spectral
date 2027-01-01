@@ -42,6 +42,15 @@ jobs:
           body: ${{ env.RELEASE_NOTES }}
           draft: true
           prerelease: false
+      - name: Upload Help
+        uses: actions/upload-release-asset@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          upload_url: ${{ steps.create_release.outputs.upload_url }}
+          asset_path: ./HELP.md
+          asset_name: HELP.md
+          asset_content_type: text/markdown
 
   build-ubuntu:
     needs: create-release

@@ -253,6 +253,27 @@ static void menu_back() {
 static int games_escape(); // see: app/menu_games.h
 static void menu_escape() { if( !games_escape() ) menu_back(); } // ESC key, right button, or B in the gamepad
 
+static int menu_konami() { // returns 1 if keys were for us. up, up, down, down, left, right, left, right, B, A. in main menu, with keyboard or gamepad
+    static const int keys[] = { TK_UP,TK_UP,TK_DOWN,TK_DOWN,TK_LEFT,TK_RIGHT,TK_LEFT,TK_RIGHT,'B','A' };
+    static const int pads[] = { PADVK_U,PADVK_U,PADVK_D,PADVK_D,PADVK_L,PADVK_R,PADVK_L,PADVK_R,PADVK_B,PADVK_A };
+    static int n; static uint64_t when; int any = 0;
+    if( !browser || menu_page() != PG_ROOT || num_options || (n && time_ns() - when > 2000000000ull) ) n = 0;
+    if( !browser || menu_page() != PG_ROOT || num_options ) return 0;
+
+    for( int i = 0; i < 256; ++i ) any |= key_down(i);
+    int mine = n > 3; // from here, rest of the menu does not get these keys
+    if( any ) {
+        int hit = key_down(keys[n]) || key_down(pads[n]), up = key_down(TK_UP) || key_down(PADVK_U);
+        n = hit ? n + 1 : up ? n == 2 ? 2 : 1 : 0, when = time_ns();
+        mine = mine && hit;
+    }
+    if( mine ) menu.left = menu.right = menu.enter = 0;
+    if( n < countof(keys) ) return mine;
+
+    n = 0, ZX_KONAMI ^= 1, app_apply_shader();
+    menu_tell(ZX_KONAMI ? "Hot off the press! Look in Picture > TV." : "The press is closed.");
+    return 1;
+}
 static void menu_input() { // once per frame
     static int tbl[256], lb, rb, px, py;
     struct mouse m = mouse();
@@ -274,6 +295,7 @@ static void menu_input() { // once per frame
     if( key_held(TK_ALT) ) menu.enter = 0; // ALT+ENTER is full screen
     if( busy || !browser ) menu.up = menu.down = menu.left = menu.right = menu.pgup = menu.pgdn = menu.enter = menu.tab = menu.space = menu.del = menu.home = menu.end = back = 0;
     if( menu.pad_wait && !(gamepad(1) & 0xffff) ) menu.pad_wait = 0;
+    if( menu_konami() ) back = 0;
     if( back ) menu_escape();
 }
 
@@ -292,7 +314,10 @@ static void menu_begin(const char *title) { // panel, title, and selection
         menu_big(x, 10, IC_LEFT); x += 18;
         if( !menu.preview && menu_inside(0,0, x,MENU_TOP-2) ) { mouse_cursor(2); if( menu.click ) { menu.click = 0; menu_back(); } }
     }
-    if( pg == PG_ROOT ) menu_ghost.on = 1, menu_ghost.x = 2, menu_ghost.y = 9, x += 11;
+    if( pg == PG_ROOT ) { // ghost flies between title and ESC
+        int from = (x -= 4) + menu_width(title) * 2, to = MENU_W - 10 - menu_width("ESC Resume");
+        menu_ghost.on = 1, menu_ghost.x = (from + to - GHOST_SIZE) / 2, menu_ghost.y = 9;
+    }
     menu_big(x, 10, menu_fit(title, (MENU_W - x - 4) / 2));
 
     if( menu.up   && n ) menu.sel[pg] = (menu.sel[pg] + n - 1) % n;

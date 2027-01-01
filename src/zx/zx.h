@@ -50,7 +50,6 @@
 // - page in .z80 not handled
 
 // 128/+2:
-// - parapshock should only load in 48 mode. it loads fine in 128/+2 for some reason (POKE STREAM #254)
 // .ay files:
 // - could use left/right keys to change tracks
 // - could fill vram so it displays author, filename, etc datas. or use ui_notify() at least
@@ -119,7 +118,7 @@ float ZX_FPS, ZX_RPS; // projected framerate on app, also frames the zx can rend
 // ----------- serialized
 
 int ZX_RF = !DEV;
-int ZX_CRT = !DEV; // 0:flat, 1:crt shader, 2:pal composite, with the timings of each model
+int ZX_CRT = !DEV; // 0:flat, 1:crt shader, 2:pal composite, with the timings of each model, 3:pulp magazine, 4:glossy magazine, 5:comic
 int ZX_BLUR = 50; // 0:off .. 100:max
 int ZX_BLOOM = 0; // 0:off .. 100:max
 int ZX_GRAIN = 0; // 0:off .. 100:max
@@ -145,6 +144,8 @@ int ZX_FASTTAPE = 1; // yes/no: max tape speed
 int ZX_FLASHLOAD = 1; // yes/no: flashload standard tape blocks
 int ZX_LENSLOK = 0; // yes/no: lenslok glass
 int ZX_CONSOLE = 0; // yes/no
+int ZX_KONAMI = 0; // yes/no: 3,4,5 above are unlocked
+int ZX_LATE = 0; // yes/no: late timings, as a 16/48/128/+2 that has been on for a while
 #define ZX_GUNSTICK (ZX_MOUSE==2)
 
 int ZX_MOUSE_AUTOFIRE_BUTTON = 0; // internal variable. not exposed
@@ -160,7 +161,7 @@ int ZX_STEREO = 1; // 0: mono, 1: stereo
 int ZX_WAVES = 0; // 0: no, 1: yes
 int ZX_MUTE = 0; // no sound at all
 int ZX_BEEPER = 1; // yes/no: beeper and tape can be heard
-int ZX_FASTZ80 = 0; // 0: 3.5 MHz, 1: 7 MHz, 2: 14 MHz. only the cpu: frame rate and AY music are the same. see: zx_turbo()
+int ZX_FASTZ80 = 0; // 0: 3.5 MHz, 1: 7 MHz, 2: 14 MHz, 3: auto. only the cpu: frame rate and AY music are the same. see: zx_turbo(), late_frame()
 int ZX_DEMOS = 0; // whether games list includes the online demoscene. can be the only one
 int ZX_HORACE = 0; // 0: no, 1: player1 controlled (keys), 2: player2 controller (gamepad)
 int ZX_LOBBY = 0; // 0: no, 1: yes
@@ -196,6 +197,7 @@ int ZX_GAMEPAD[5+1+1][16] = {
     {TK_LEFT,TK_RIGHT,TK_UP,TK_DOWN,TK_TAB},  // preset
     {0},                                      // copied/backup values while remapping
 };
+int (*ZX_GAMEPAD_NOW)[16] = ZX_GAMEPAD; // the ones in use: these, or those of current game. see: pads_frame()
 #define ZX_GAMEPAD_PRESET_ ZX_GAMEPAD[5]
 #define ZX_GAMEPAD_COPY_   ZX_GAMEPAD[6]
 int ZX_PLAYERNUM = 0; // temp
@@ -243,7 +245,7 @@ char *ZX_SHADER = 0; // path to the custom shader file
     X(ZX_ALTROMS) \
     X(ZX_PALETTE) X(ZX_PALETTE_PREVIEW) \
     X(ZX_MULTIFACE) \
-    X(ZX_SCALE) X(ZX_SCALEUI) X(ZX_FULLSCREEN) X(ZX_WAVES) X(ZX_LENSLOK) X(ZX_SHADED) X(ZX_LOBBY) X(ZX_HORACE) X(ZX_MUTE) X(ZX_DEMOS) X(ZX_BEEPER) X(ZX_FASTZ80) \
+    X(ZX_SCALE) X(ZX_SCALEUI) X(ZX_FULLSCREEN) X(ZX_WAVES) X(ZX_LENSLOK) X(ZX_SHADED) X(ZX_LOBBY) X(ZX_HORACE) X(ZX_MUTE) X(ZX_DEMOS) X(ZX_BEEPER) X(ZX_FASTZ80) X(ZX_LATE) X(ZX_KONAMI) \
     X(ZX_BLUR) X(ZX_BLOOM) X(ZX_TABS) X(ZX_STEREO) X(ZX_FLASHLOAD) X(ZX_PAUSE) X(ZX_CONSOLE) X(ZX_TURBOSOUND) \
     X(ZX_RESUME) X(ZX_AUTOLOAD) X(ZX_TAPECOUNTER) X(ZX_FACE_COLORS) X(ZX_FACE_HUE) X(ZX_FACE_LIGHT) X(ZX_FACE_CONTRAST) X(ZX_FACE_DITHER) X(ZX_FACE_MIRROR) X(ZX_FPSCOUNTER) X(ZX_GRAIN) X(ZX_FNDEFAULTS)
 
@@ -758,7 +760,8 @@ void config(int ZX) {
 
 // ay
 void port_0xfffd(byte value) {
-    if( value >= 254 ) if( ZX_TURBOSOUND ) { turbosound = (255-value); return; }
+    if( !ZX_TURBOSOUND ) turbosound = 0; // it can be turned off while playing
+    else if( value >= 254 ) { turbosound = (255-value); return; }
 
     byte *v = &ay_current_reg[turbosound];
     int *r = ay_registers[turbosound];
@@ -850,7 +853,7 @@ byte inport_0xfffd(void) {
     reading R14... */
 
     if( *v == 14 )
-    return (r[7] & 0x40 ? 0xbf & r[14] : 0xbf);
+    return r[7] & 0x40 ? r[14] : 0xff; // nothing is plugged. bit 6 high: RS232 printer is busy, so LPRINT waits for BREAK. see: PARAP SHOCK
 
     /* R15 is simpler to do, as the 8912 lacks the second I/O port, and
     the input-mode input is always 0xff */
@@ -1046,6 +1049,7 @@ void audio_sync() {
     static float output[1+3+3] = {0};
     static float ay_sample = 0;
     static byte even = 255;
+    zx_settle();
 
     while( audio_lag > 0 ) {
         // up to next sample
@@ -1792,7 +1796,7 @@ struct quicksave {
     // disciple
     int  ZX_DISCIPLE;
     struct multiface multiface;
-    byte disciple_enabled, disciple_active, disciple_memswap, disciple_control, disciple_printer;
+    byte disciple_enabled, disciple_active, disciple_wait, disciple_memswap, disciple_control, disciple_printer;
     byte disciple_page[0x4000];
 #if FULL_QUICKSAVES
     WD1793 wd;
@@ -1801,6 +1805,7 @@ struct quicksave {
 
     VOC_DEFINES
 
+    struct late late;
     // tape
     int tape_hz, tape_frame;
     uint64_t tape_ticks;
@@ -1885,6 +1890,7 @@ void* quicksave(unsigned slot) {
     c->page128 = page128;
     // audio
 #if FULL_QUICKSAVES
+    c->late = late;
     c->buzz = buzz;
     c->ay[0] = ay[0];
     c->ay[1] = ay[1];
@@ -1909,6 +1915,7 @@ void* quicksave(unsigned slot) {
     c->multiface = multiface;
     c->disciple_enabled = disciple_enabled;
     c->disciple_active = disciple_active;
+    c->disciple_wait = disciple_wait;
     c->disciple_memswap = disciple_memswap;
     c->disciple_control = disciple_control;
     c->disciple_printer = disciple_printer;
@@ -2009,6 +2016,7 @@ void* quickload(unsigned slot) {
     TS = c->TS;
     // audio
 #if FULL_QUICKSAVES
+    late = c->late;
     buzz = c->buzz;
     ay[0] = c->ay[0];
     ay[1] = c->ay[1];
@@ -2032,6 +2040,7 @@ void* quickload(unsigned slot) {
     ZX_DISCIPLE = c->ZX_DISCIPLE;
     disciple_enabled = c->disciple_enabled;
     disciple_active = c->disciple_active;
+    disciple_wait = c->disciple_wait;
     disciple_memswap = c->disciple_memswap;
     disciple_control = c->disciple_control;
     disciple_printer = c->disciple_printer;
@@ -2203,7 +2212,7 @@ void boot0(int model, unsigned FLAGS) {
       {0.90, 0.50, 0.10}, // CBA
     };
     // assert( ayumi_freq < 2822400 );
-    if (!ayumi_configure(&ayumi[0], is_ym, ((2822400/2)>>2) * (ZX_FREQ / 3546894.0), AUDIO_FREQUENCY)) { // ayumi is AtariST based, i guess. uses 2mhz clock instead
+    if (!ayumi_configure(&ayumi[0], is_ym, (2822400/2)>>2, AUDIO_FREQUENCY)) { // one step per call. it is called every 16 T-states, so ZX_FREQ does not matter here. see: audio_sync()
         zx_alert("ayumi_configure error (wrong ay freq?)"), exit(-1);
     }
     const double *pan = pan_modes[1*(AUDIO_CHANNELS==2)];   // ABC or mono
@@ -2344,6 +2353,7 @@ int loadbin_(const byte *ptr, int size, int preloader) {
         return 1;
     }
     if( szx_load(ptr, size) ) {
+        beam_seek(szx_tstates);
         return 1;
     }
 
@@ -2449,6 +2459,11 @@ int mount(const char *file, byte *ptr, int len, int use_preloader) {
             // type RUN+ENTER if bootable disk found
             if( use_preloader && memmem(ptr, len, "boot    B", 9) ) {
                 ok = loadbin(ldtrdos, ldtrdos_length, 0);
+            }
+            // same for .mgt disks, in 128 and +2 BASIC
+            if( use_preloader && disciple_enabled && (ZX == 128 || ZX == 200) && disciple_bootable(ptr, len) ) {
+                disciple_reset(1); // as a power on. otherwise GDOS could be there already, and RUN would not read the disk
+                ok = ZX == 128 ? loadbin(ldmgt, ldmgt_length, 0) : loadbin(ldplus2mgt, ldplus2mgt_length, 0);
             }
         }
     }

@@ -15,11 +15,11 @@
 #include "video/3rd_palcrt.h"
 
 enum { VIDEO_NONE, VIDEO_GPU, VIDEO_GL, VIDEO_SOFT };
-enum { VIDEO_FX_PLAIN, VIDEO_FX_CRT, VIDEO_FX_PALTV, VIDEO_FX_USER, VIDEO_FX_COUNT };
+enum { VIDEO_FX_PLAIN, VIDEO_FX_CRT, VIDEO_FX_PALTV, VIDEO_FX_PULP, VIDEO_FX_USER, VIDEO_FX_COUNT };
 
 struct video_params {
     float parameters[4];  // x: time in seconds, y,z: borders
-    float parameters2[4]; // x: bloom [1..2], y: blur [0..1]
+    float parameters2[4]; // x: bloom [1..2], y: blur [0..1], w: kind of paper, see shaders/pulp.fx
     float background[4];
 };
 
@@ -102,6 +102,7 @@ static SDL_GPUShader *gpu_shader(const char *name, int is_vertex) {
     else if( !strcmp(name, "pal_encode") ) { PICK(pal_encode_frag) }
     else if( !strcmp(name, "pal_decode") ) { PICK(pal_decode_frag) }
     else if( !strcmp(name, "rf") )  { PICK(rf_frag) }
+    else if( !strcmp(name, "pulp") ) { PICK(pulp_frag) }
     else                            { PICK(plain_frag) }
     #undef PICK
     #undef BLOB
@@ -191,6 +192,7 @@ static bool gpu_open() {
     video.pipelines[VIDEO_FX_PLAIN] = gpu_pipeline("plain", screen, 0);
     video.pipelines[VIDEO_FX_PALTV] = // same screen, but signal gets there in another way
     video.pipelines[VIDEO_FX_CRT] = gpu_pipeline("crt", screen, 0);
+    video.pipelines[VIDEO_FX_PULP] = gpu_pipeline("pulp", screen, 0);
     video.pal_pipelines[0] = gpu_pipeline("pal_encode", SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT, 0);
     video.pal_pipelines[1] = gpu_pipeline("pal_decode", SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 0);
     video.rf_pipelines[0] = gpu_pipeline("rf", SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 0);
@@ -302,7 +304,7 @@ static void gpu_present(const void *pixels, int w, int h, const float rect[4], c
             from = video.rf_tex[1], video.rf_ready = 1;
         }
     }
-    gpu_draw(cmd, video.pipelines[video.fx], from, screen, rect, &last);
+    gpu_draw(cmd, video.pipelines[video.pipelines[video.fx] ? video.fx : VIDEO_FX_PLAIN], from, screen, rect, &last);
     for( int i = 0; i < 2; ++i ) {
         struct video_layer *l = &video.layers[i];
         if( !l->pixels || l->dirty || !video.layer_pipeline ) continue;
@@ -424,6 +426,7 @@ static bool gl_open() {
         video.gl_programs[VIDEO_FX_PLAIN] = gl_program(plain_fx);
         video.gl_programs[VIDEO_FX_PALTV] = // same screen, but signal gets there in another way
         video.gl_programs[VIDEO_FX_CRT] = gl_program(crt_fx);
+        video.gl_programs[VIDEO_FX_PULP] = gl_program(pulp_fx);
         video.gl_pal_programs[0] = gl_program(pal_encode_fx);
         video.gl_pal_programs[1] = gl_program(pal_decode_fx);
         video.gl_rf_program = gl_program(rf_fx);
@@ -500,7 +503,7 @@ static void gl_present(const void *pixels, int w, int h, const float rect[4], co
     gl.Viewport(0, 0, win_w, win_h);
     gl.ClearColor(params->background[0], params->background[1], params->background[2], 1);
     gl.Clear(GL_COLOR_BUFFER_BIT);
-    gl_draw(video.gl_programs[video.fx], from, rect, &last);
+    gl_draw(video.gl_programs[video.gl_programs[video.fx] ? video.fx : VIDEO_FX_PLAIN], from, rect, &last);
     for( int i = 0; i < 2; ++i ) {
         struct video_layer *l = &video.layers[i];
         if( !l->pixels ) continue;

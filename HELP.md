@@ -17,7 +17,7 @@
 ## Save and go on later
 - **F5** saves and **F9** loads the last one. All of them, with moving pictures, are in ESC > *Save and load*. DEL removes one.
 - When you quit, your session is saved, and it goes on next time. See ESC > *More* > *Carry on next time*.
-- Saves are for Spectral only. It reads `.szx`, `.z80` and `.sna` files, but it cannot write them yet.
+- Those saves are for Spectral only. To go on in other emulators, use the *.szx* button in that page. Tape and disk are not in that file, so keep them at hand if the game loads more parts.
 
 ## Keys
 | Key | What it does | Key | What it does |
@@ -33,22 +33,24 @@
 - F1..F12 can be changed: keep one pressed, or ESC > *Controls* > *Function keys*.
 - SHIFT is CAPS SHIFT and CTRL is SYMBOL SHIFT. Hold right SHIFT to go faster.
 - In the Library: ENTER plays, TAB changes the size of the pictures, SPACE gives hearts, CTRL+ENTER tells more about a game (cheats, maps, versions, replays), and CTRL+TAB goes to next list.
-- Try also `genre:puzzle`, `tag:...`, a year, a company, an author, or `rzx` for games with replays.
+- Try also `genre:puzzle`, `tag:...`, `author:...`, `press:8.11`, a year, a company, an author, or `rzx` for games with replays.
 
 ## If something goes wrong
 - **It does not load**: set *Fast forward* and *Turbo ROM* to off, in ESC > *Tape* > *Loading*. Or try another model, in ESC > *Machine*, or another version of it (CTRL+ENTER in the Library).
+- **Gamepad buttons are wrong for a game**: ESC > *Controls* > *Gamepad buttons*, and choose *Only for this game* before changing them.
 - **Joystick does nothing**: choose *Kempston* or *Sinclair* in the game, or another one in ESC > *Controls*.
-- **Videos have no sound**: put [ffmpeg](https://ffmpeg.org/) next to Spectral, or anywhere in your PATH.
+- **Videos are too big**: put [ffmpeg](https://ffmpeg.org/) next to Spectral, or anywhere in your PATH.
 
 ## Where your files are
 Next to the program. In macOS: `~/Library/Application Support/Spectral`, and pictures and videos go to your own *Pictures* and *Movies* folders.
 
 | File | What it is |
 |:-|:-|
-| `Spectral *.png .scr .mp4 .mpg` | Pictures and videos |
+| `Spectral *.png .scr .mp4` | Pictures and videos |
 | `.Spectral/Spectral.ini` | Your options. Remove it to start again |
 | `.Spectral/Spectral.zip` | **Your saves**, by game |
 | `.Spectral/Spectral.sav` | Last session |
+| `.Spectral/Gamepads.ini` | Gamepad buttons of each game |
 | `.Spectral/Spectral.fav`, `.rec` | Hearts, and recent games |
 | `.Spectral/Spectral.pal`, `.fx` | Last palette and shader in use |
 | `.Spectral/Spectral.photo`, `.key` | Your photo and your identity in *Play together*. Keep `.key` private |

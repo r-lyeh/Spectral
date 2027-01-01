@@ -26,9 +26,9 @@
 # input
 48 300 - eed8a9c783b69944 235a943f831406e1 KeyJoyTest-v.003.025.z80
 
-# disciple: RUN boots GDOS from drive 1 (blank disk: no system file)
+# disciple: RUN boots GDOS from drive 1 (blank disk: no system file). in 128 it is typed in 128 BASIC
 48 1200 300:R,330:ENTER dd89b2e3ebd92ae0 f52c299e6be299ff disk/blank.mgt.zip
-128 1200 300:R,330:ENTER dd89b2e3ebd92ae0 f52c299e6be299ff disk/blank.mgt.zip
+128 1200 300:SHIFT,300:6,400:ENTER,600:R,620:U,640:N,680:ENTER dd89b2e3ebd92ae0 f52c299e6be299ff disk/blank.mgt.zip
 129 300 - 099bd01c42b3d933 9f0e3e1f8a9e1c92 disk/blank.mgt.zip
 
 # multiface: red button on each model
