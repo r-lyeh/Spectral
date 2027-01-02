@@ -43,6 +43,7 @@ int     window_focused(void);
 int     window_fullscreen(void);
 unsigned window_pixel(int x, int y);
 Tigr*   window_shot(void);
+Tigr*   window_shot_tv(int on);     // last picture as seen, with TV look. menus are up to video.cap_layers. NULL if there is none yet. it has a cost: turn it off later
 char*   window_title(const char *title); // sets title if not NULL. returns current one
 char**  window_dropped(void);        // NULL-terminated list of files dropped in this frame, or NULL
 char*   window_clipboard(void);      // must free() after use
@@ -75,6 +76,7 @@ static struct os {
     char keys[256], prev[256], released[256]; // TK_*
     byte pressed_as[SDL_SCANCODE_COUNT];      // which TK_* did every physical key report
     int chars[32], num_chars; // unicode text typed in this frame
+    int recreated; byte zx[40], recreated_as[40]; // Recreated ZX Spectrum keyboard. 0: none, 1: there is one, 2: and menus are open. zx[]: keys that are pressed, in same order as ZX_0..ZX_SYMB
     float wheel;
     int cursor;
     char *dropped[64+1]; int num_dropped;
@@ -191,6 +193,17 @@ Tigr* window_shot(void) { // both bitmaps together, and no effects. do not free(
     }
     return shot;
 }
+Tigr* window_shot_tv(int on) { // do not free()
+    static Tigr shot;
+    if( !on ) { if( video.cap_w ) video_capture(0, 0); return NULL; }
+    if( !video.cap_w ) { // 1080 lines at most: bigger ones take too long to encode
+        int w, h; SDL_GetWindowSizeInPixels(os.win, &w, &h);
+        float zoom = min(1.f, min(1920.f / max(w, 1), 1080.f / max(h, 1)));
+        video_capture(max(16, (int)(w * zoom)) & ~1, max(16, (int)(h * zoom)) & ~1);
+    }
+    shot.pix = (TPixel*)video_captured(&shot.w, &shot.h);
+    return shot.pix ? &shot : NULL;
+}
 void window_destroy(window *win) {
     if( !win ) return;
     video_close();
@@ -239,6 +252,7 @@ void window_keys_clear(void) {
     memset(os.keys, 0, sizeof(os.keys));
     memset(os.prev, 0, sizeof(os.prev));
     memset(os.released, 0, sizeof(os.released));
+    memset(os.zx, 0, sizeof(os.zx));
 }
 
 static int window_translate_key(SDL_Scancode sc, SDL_Keycode kc) {
@@ -312,8 +326,54 @@ static void window_char(int codepoint) {
     if( os.num_chars < countof(os.chars) ) os.chars[os.num_chars++] = codepoint;
 }
 
+// Recreated ZX Spectrum (bluetooth and usb keyboard) in game mode, also known as layer A: each key types a letter when pressed, and another one when released.
+// it goes by position in an US keyboard, so language of the system does not matter.
+// see: https://recreatedzxspectrum.com/downloads/ZX%20Keyboard%20Technical%20Document%202015_05_13.pdf
+static int window_recreated(SDL_Scancode sc, int shift) { // returns false if it is not one of its keys
+    enum { ZX_CAPS = 38, ZX_SYMBOL = 39 };
+    static const char codes[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<>-=[];:,./?{}!$%^"; // pressed, released, pressed, released...
+    static const char order[] = "1234567890QWERTYUIOPASDFGHJKL\n^ZXCVBNM$ "; // ^: caps shift, $: symbol shift
+    static const char symbols[] = "_!@#$%&'()a*?defg^i-+=.,;\"q<s>u/w$y:";
+    int chr = 0;
+    if( sc >= SDL_SCANCODE_A && sc <= SDL_SCANCODE_Z ) chr = (shift ? 'A' : 'a') + (sc - SDL_SCANCODE_A);
+    else switch( sc ) {
+        default: break;
+        case SDL_SCANCODE_LSHIFT: case SDL_SCANCODE_RSHIFT: return 1; // part of the letter
+        case SDL_SCANCODE_1: case SDL_SCANCODE_2: case SDL_SCANCODE_3: case SDL_SCANCODE_4: case SDL_SCANCODE_5:
+        case SDL_SCANCODE_6: case SDL_SCANCODE_7: case SDL_SCANCODE_8: case SDL_SCANCODE_9: case SDL_SCANCODE_0:
+            chr = (shift ? "!@#$%^&*()" : "1234567890")[sc - SDL_SCANCODE_1];
+        break; case SDL_SCANCODE_COMMA:        chr = shift ? '<' : ',';
+        break; case SDL_SCANCODE_PERIOD:       chr = shift ? '>' : '.';
+        break; case SDL_SCANCODE_MINUS:        chr = shift ? 0 : '-';
+        break; case SDL_SCANCODE_EQUALS:       chr = shift ? 0 : '=';
+        break; case SDL_SCANCODE_LEFTBRACKET:  chr = shift ? '{' : '[';
+        break; case SDL_SCANCODE_RIGHTBRACKET: chr = shift ? '}' : ']';
+        break; case SDL_SCANCODE_SEMICOLON:    chr = shift ? ':' : ';';
+        break; case SDL_SCANCODE_SLASH:        chr = shift ? '?' : '/';
+        break; case SDL_SCANCODE_NONUSBACKSLASH: chr = shift ? '>' : '<'; // if it is set as an european one
+    }
+    const char *at = chr ? strchr(codes, chr) : NULL; if( !at ) return 0;
+    int down = !((at - codes) & 1), key = order[(at - codes) / 2];
+    int zx = key == ' ' ? 36 : key == '\n' ? 37 : key == '^' ? ZX_CAPS : key == '$' ? ZX_SYMBOL : key <= '9' ? key - '0' : key - 'A' + 10;
+
+    // what the menus understand. caps shift does the same as in a real one: cursors, delete, and break to go back
+    int tk = key == '\n' ? TK_RETURN : zx < ZX_CAPS ? key : 0;
+    if( down && os.recreated > 1 && tk ) {
+        const char *with = "5678 0", *c = os.zx[ZX_CAPS] ? strchr(with, key) : NULL;
+        int special = c ? ((int[]){ TK_LEFT, TK_DOWN, TK_UP, TK_RIGHT, TK_ESCAPE, TK_BACKSPACE })[c - with] : 0;
+        if( special ) tk = special;
+        window_key(os.recreated_as[zx] = tk, 1);
+        if( tk == TK_BACKSPACE || tk == TK_ESCAPE ) window_char(tk == TK_ESCAPE ? 27 : '\b');
+        else if( !special ) window_char(os.zx[ZX_SYMBOL] && zx < 36 && !isalpha(symbols[zx]) ? symbols[zx] : os.zx[ZX_CAPS] ? key : tolower(key));
+    }
+    if( !down ) window_key(os.recreated_as[zx], 0), os.recreated_as[zx] = 0;
+    if( down ) os.zx[zx] = 2; else if( os.zx[zx] ) os.zx[zx] = os.zx[zx] == 1 ? 0 : 3; // pressed and released within same frame: release it in next one
+    return 1;
+}
+
 static void window_event(const SDL_Event *e) {
     static int is_repeat = 0; // autorepeated keys do not type
+    static int is_recreated = 0; // neither do these
     switch( e->type ) {
         default:
         break; case SDL_EVENT_QUIT:
@@ -329,6 +389,8 @@ static void window_event(const SDL_Event *e) {
         break; case SDL_EVENT_KEY_DOWN: {
             is_repeat = e->key.repeat;
             if( is_repeat ) break;
+            is_recreated = os.recreated && window_recreated(e->key.scancode, !!(e->key.mod & SDL_KMOD_SHIFT));
+            if( is_recreated ) break;
             int tk = window_translate_key(e->key.scancode, e->key.key);
             if( tk == TK_RETURN && (e->key.mod & SDL_KMOD_LALT) ) { SDL_SetWindowFullscreen(os.win, !window_fullscreen()); break; }
             window_key(os.pressed_as[e->key.scancode] = tk, 1);
@@ -341,7 +403,7 @@ static void window_event(const SDL_Event *e) {
         break; case SDL_EVENT_KEY_UP:
             window_key(os.pressed_as[e->key.scancode], 0);
         break; case SDL_EVENT_TEXT_INPUT:
-            if( !is_repeat )
+            if( !is_repeat && !is_recreated )
             for( const char *text = e->text.text; *text; ) {
                 int codepoint; text = tigrDecodeUTF8(text, &codepoint);
                 if( codepoint >= 32 ) window_char(codepoint);
@@ -370,6 +432,8 @@ void window_update(void) {
     // input, since last frame
     memcpy(os.prev, os.keys, sizeof(os.prev));
     for( int i = 0; i < countof(os.keys); ++i ) if( os.released[i] ) os.keys[i] = os.released[i] = 0;
+    if( !os.recreated == !SDL_TextInputActive(os.win) ) os.recreated ? SDL_StopTextInput(os.win) : SDL_StartTextInput(os.win); // or dead keys (accents) would not arrive
+    for( int i = 0; i < countof(os.zx); ++i ) os.zx[i] = os.zx[i] == 1 || os.zx[i] == 2; // 1: held, 2: new, 3: new but it was released already
     os.wheel = 0;
     os.num_chars = 0;
     for( SDL_Event e; SDL_PollEvent(&e); ) window_event(&e);

@@ -43,6 +43,11 @@ static struct video {
     int pal_w, pal_h, pal_timing, pal_odd;
     int rf, rf_frame, rf_left, rf_top; // see: shaders/rf.fx
 
+    // copy of what is shown, with layers or not. see: video_capture()
+    byte *cap; int cap_w, cap_h, cap_ready, cap_layers;
+    SDL_GPUTexture *cap_tex; SDL_GPUTransferBuffer *cap_download; SDL_GPUTextureFormat format; // gpu
+    unsigned gl_cap_tex, gl_cap_fbo;
+
     // gl
     SDL_GLContext ctx;
     unsigned gl_tex, gl_vao, gl_programs[VIDEO_FX_COUNT];
@@ -160,6 +165,8 @@ static void gpu_close() {
         if( video.layers[i].tex ) SDL_ReleaseGPUTexture(video.dev, video.layers[i].tex);
         if( video.layers[i].upload ) SDL_ReleaseGPUTransferBuffer(video.dev, video.layers[i].upload);
     }
+    if( video.cap_tex ) SDL_ReleaseGPUTexture(video.dev, video.cap_tex);
+    if( video.cap_download ) SDL_ReleaseGPUTransferBuffer(video.dev, video.cap_download);
     if( video.tex ) SDL_ReleaseGPUTexture(video.dev, video.tex);
     if( video.upload ) SDL_ReleaseGPUTransferBuffer(video.dev, video.upload);
     if( video.sampler ) SDL_ReleaseGPUSampler(video.dev, video.sampler);
@@ -188,7 +195,7 @@ static bool gpu_open() {
     info.min_filter = info.mag_filter = SDL_GPU_FILTER_LINEAR;
     info.address_mode_u = info.address_mode_v = info.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
     video.sampler = SDL_CreateGPUSampler(video.dev, &info);
-    SDL_GPUTextureFormat screen = SDL_GetGPUSwapchainTextureFormat(video.dev, video.win);
+    SDL_GPUTextureFormat screen = video.format = SDL_GetGPUSwapchainTextureFormat(video.dev, video.win);
     video.pipelines[VIDEO_FX_PLAIN] = gpu_pipeline("plain", screen, 0);
     video.pipelines[VIDEO_FX_PALTV] = // same screen, but signal gets there in another way
     video.pipelines[VIDEO_FX_CRT] = gpu_pipeline("crt", screen, 0);
@@ -274,6 +281,42 @@ static bool gpu_upload(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture **tex, SDL_GPUT
     return true;
 }
 
+static bool gpu_capture(SDL_GPUCommandBuffer *cmd) { // size has changed: textures are made again. returns false if it cannot be done
+    if( !video.cap_w || video.cap_tex ) return video.cap_w && video.cap_download;
+    SDL_GPUTextureCreateInfo info = {0};
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = video.format; // same pipelines
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    info.width = video.cap_w, info.height = video.cap_h, info.layer_count_or_depth = 1, info.num_levels = 1;
+    video.cap_tex = SDL_CreateGPUTexture(video.dev, &info);
+    SDL_GPUTransferBufferCreateInfo buf = {0};
+    buf.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+    buf.size = video.cap_w * video.cap_h * 4;
+    if( video.cap_tex ) video.cap_download = SDL_CreateGPUTransferBuffer(video.dev, &buf);
+    return !!video.cap_download;
+}
+static void gpu_captured(SDL_GPUCommandBuffer *cmd) { // submits, and waits for the picture
+    SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    if( !fence ) return;
+    SDL_WaitForGPUFences(video.dev, true, &fence, 1), SDL_ReleaseGPUFence(video.dev, fence);
+    const byte *from = SDL_MapGPUTransferBuffer(video.dev, video.cap_download, false);
+    if( !from ) return;
+    int bgra = video.format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, r = bgra ? 2 : 0;
+    for( byte *to = video.cap, *end = to + video.cap_w * video.cap_h * 4; to < end; to += 4, from += 4 )
+        to[0] = from[r], to[1] = from[1], to[2] = from[2-r], to[3] = 255;
+    SDL_UnmapGPUTransferBuffer(video.dev, video.cap_download);
+    video.cap_ready = 1;
+}
+
+static void gpu_layers(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *to, const struct video_params *params) {
+    for( int i = 0; i < 2; ++i ) {
+        struct video_layer *l = &video.layers[i];
+        if( !l->pixels || l->dirty || !video.layer_pipeline ) continue;
+        struct video_params p;
+        gpu_draw(cmd, layer_params(i, params, &p) && video.layer_crt ? video.layer_crt : video.layer_pipeline, l->tex, to, l->pos, &p);
+    }
+}
+
 static void gpu_present(const void *pixels, int w, int h, const float rect[4], const struct video_params *params) {
     SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(video.dev);
     if( !cmd ) return;
@@ -305,13 +348,18 @@ static void gpu_present(const void *pixels, int w, int h, const float rect[4], c
         }
     }
     gpu_draw(cmd, video.pipelines[video.pipelines[video.fx] ? video.fx : VIDEO_FX_PLAIN], from, screen, rect, &last);
-    for( int i = 0; i < 2; ++i ) {
-        struct video_layer *l = &video.layers[i];
-        if( !l->pixels || l->dirty || !video.layer_pipeline ) continue;
-        struct video_params p;
-        gpu_draw(cmd, layer_params(i, params, &p) && video.layer_crt ? video.layer_crt : video.layer_pipeline, l->tex, screen, l->pos, &p);
+    gpu_layers(cmd, screen, params);
+    if( gpu_capture(cmd) ) {
+        gpu_draw(cmd, video.pipelines[video.pipelines[video.fx] ? video.fx : VIDEO_FX_PLAIN], from, video.cap_tex, rect, &last);
+        if( video.cap_layers ) gpu_layers(cmd, video.cap_tex, params);
+        SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+        SDL_GPUTextureRegion src = {0}; src.texture = video.cap_tex; src.w = video.cap_w, src.h = video.cap_h, src.d = 1;
+        SDL_GPUTextureTransferInfo dst = {0}; dst.transfer_buffer = video.cap_download; dst.pixels_per_row = video.cap_w; dst.rows_per_layer = video.cap_h;
+        SDL_DownloadFromGPUTexture(copy, &src, &dst);
+        SDL_EndGPUCopyPass(copy);
+        gpu_captured(cmd);
     }
-    SDL_SubmitGPUCommandBuffer(cmd);
+    else SDL_SubmitGPUCommandBuffer(cmd);
 }
 
 // ----------------------------------------------------------------------------- opengl
@@ -344,6 +392,7 @@ static void gpu_present(const void *pixels, int w, int h, const float rect[4], c
     X(void,     GetShaderiv,        (GLuint,GLenum,GLint*)) \
     X(GLint,    GetUniformLocation, (GLuint,const char*)) \
     X(void,     LinkProgram,        (GLuint)) \
+    X(void,     ReadPixels,         (GLint,GLint,GLsizei,GLsizei,GLenum,GLenum,void*)) \
     X(void,     ShaderSource,       (GLuint,GLsizei,const char*const*,const GLint*)) \
     X(void,     TexImage2D,         (GLenum,GLint,GLint,GLsizei,GLsizei,GLint,GLenum,GLenum,const void*)) \
     X(void,     TexParameteri,      (GLenum,GLenum,GLint)) \
@@ -455,6 +504,21 @@ static void gl_draw(unsigned program, unsigned from, const float rect[4], const 
     gl.DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
+static void gl_layers(const struct video_params *params, int flip) {
+    for( int i = 0; i < 2; ++i ) {
+        struct video_layer *l = &video.layers[i];
+        if( !l->pixels ) continue;
+        struct video_params p; bool crt = layer_params(i, params, &p);
+        if( !l->gl_tex ) gl.GenTextures(1, &l->gl_tex), l->dirty = 1;
+        if( l->dirty ) gl_texture(l->gl_tex, GL_RGBA8, l->w, l->h, GL_RGBA, GL_UNSIGNED_BYTE, l->pixels), l->dirty = 0;
+        const float pos[4] = { l->pos[0], flip ? -l->pos[1] : l->pos[1], l->pos[2], flip ? -l->pos[3] : l->pos[3] };
+        gl.Enable(GL_BLEND);
+        gl.BlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        gl_draw(video.gl_programs[crt ? VIDEO_FX_CRT : VIDEO_FX_PLAIN], l->gl_tex, pos, &p);
+        gl.Disable(GL_BLEND);
+    }
+}
+
 static void gl_present(const void *pixels, int w, int h, const float rect[4], const struct video_params *params) {
     int win_w, win_h; SDL_GetWindowSizeInPixels(video.win, &win_w, &win_h);
     gl.ActiveTexture(GL_TEXTURE0);
@@ -499,22 +563,26 @@ static void gl_present(const void *pixels, int w, int h, const float rect[4], co
         }
     }
 
+    if( video.cap_w ) {
+        if( !video.gl_cap_fbo ) gl.GenTextures(1, &video.gl_cap_tex), gl.GenFramebuffers(1, &video.gl_cap_fbo);
+        gl_texture(video.gl_cap_tex, GL_RGBA8, video.cap_w, video.cap_h, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        gl.BindFramebuffer(GL_FRAMEBUFFER, video.gl_cap_fbo);
+        gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, video.gl_cap_tex, 0);
+        gl.Viewport(0, 0, video.cap_w, video.cap_h);
+        const float flip[4] = { rect[0], -rect[1], rect[2], -rect[3] }; // first row of a texture is at the bottom in here
+        gl_draw(video.gl_programs[video.gl_programs[video.fx] ? video.fx : VIDEO_FX_PLAIN], from, flip, &last);
+        if( video.cap_layers ) gl_layers(params, 1);
+        gl.ReadPixels(0, 0, video.cap_w, video.cap_h, GL_RGBA, GL_UNSIGNED_BYTE, video.cap);
+        for( int i = 3; i < video.cap_w * video.cap_h * 4; i += 4 ) video.cap[i] = 255;
+        video.cap_ready = 1;
+    }
+
     gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
     gl.Viewport(0, 0, win_w, win_h);
     gl.ClearColor(params->background[0], params->background[1], params->background[2], 1);
     gl.Clear(GL_COLOR_BUFFER_BIT);
     gl_draw(video.gl_programs[video.gl_programs[video.fx] ? video.fx : VIDEO_FX_PLAIN], from, rect, &last);
-    for( int i = 0; i < 2; ++i ) {
-        struct video_layer *l = &video.layers[i];
-        if( !l->pixels ) continue;
-        struct video_params p; bool crt = layer_params(i, params, &p);
-        if( !l->gl_tex ) gl.GenTextures(1, &l->gl_tex), l->dirty = 1;
-        if( l->dirty ) gl_texture(l->gl_tex, GL_RGBA8, l->w, l->h, GL_RGBA, GL_UNSIGNED_BYTE, l->pixels), l->dirty = 0;
-        gl.Enable(GL_BLEND);
-        gl.BlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-        gl_draw(video.gl_programs[crt ? VIDEO_FX_CRT : VIDEO_FX_PLAIN], l->gl_tex, l->pos, &p);
-        gl.Disable(GL_BLEND);
-    }
+    gl_layers(params, 0);
     SDL_GL_SwapWindow(video.win);
 }
 
@@ -643,7 +711,23 @@ bool video_open(SDL_Window *win, int api) {
     return false;
 }
 
+bool video_can_capture() {
+    return video.api == VIDEO_GL || (video.api == VIDEO_GPU && (video.format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM || video.format == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM));
+}
+void video_capture(int w, int h) { // from now on, every picture is also rendered at this size, as seen in the window. 0: stop. layers are up to video.cap_layers
+    if( !video_can_capture() ) w = h = 0;
+    if( video.cap_tex ) SDL_ReleaseGPUTexture(video.dev, video.cap_tex), video.cap_tex = NULL;
+    if( video.cap_download ) SDL_ReleaseGPUTransferBuffer(video.dev, video.cap_download), video.cap_download = NULL;
+    free(video.cap), video.cap = w ? calloc(w * h, 4) : NULL;
+    video.cap_w = video.cap ? w : 0, video.cap_h = video.cap ? h : 0, video.cap_ready = 0;
+}
+const byte *video_captured(int *w, int *h) { // last one, RGBA. NULL if there is none yet
+    *w = video.cap_w, *h = video.cap_h;
+    return video.cap_ready ? video.cap : NULL;
+}
+
 void video_close() {
+    free(video.cap), video.cap = NULL, video.cap_w = 0;
     if( video.api == VIDEO_GPU ) gpu_close();
     if( video.api == VIDEO_GL ) gl_close();
     video.api = VIDEO_NONE;

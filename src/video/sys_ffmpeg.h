@@ -110,6 +110,8 @@ static int record_sound(int16_t (*out)[2]) { // sound for next picture. returns 
     return n;
 }
 
+static int rec_zoom = 1; // videos store a colour every 2x2 pixels. so zx pictures are doubled, or they would look blurry
+
 // our encoder runs in its own thread: big pictures (full window) take a whole frame to encode.
 // if it cannot keep up, sound goes on and last picture lasts longer
 enum { REC_QUEUE = 64, REC_PICTURES = 6 };
@@ -135,7 +137,7 @@ static int record_worker(void *arg) {
     }
 }
 static int record_push(const byte *pixels, int width, int height, int16_t (*sound)[2], int samples) { // returns 0 if disk is full
-    int w = (width+1) & ~1, h = (height+1) & ~1;
+    int n = rec_zoom, w = (width*n+1) & ~1, h = (height*n+1) & ~1;
     SDL_LockMutex(rec_lock);
     int full = rec_head - rec_tail >= REC_QUEUE, failed = rec_failed;
     byte *to = !full && rec_num_free ? rec_free[--rec_num_free] : 0;
@@ -145,9 +147,9 @@ static int record_push(const byte *pixels, int width, int height, int16_t (*soun
     for( int i = 0; i < samples; ++i ) it->sound[i][0] = sound[i][0] / 32768.f, it->sound[i][1] = sound[i][1] / 32768.f;
     it->samples = samples, it->pixels = to;
     if( to ) for( int y = 0; y < h; ++y ) { // yuv420p needs even sizes: last column and last line are repeated
-        const byte *src = pixels + (size_t)(y < height ? y : height-1) * width * 4; byte *dst = to + (size_t)y * w * 4;
-        memcpy(dst, src, width*4);
-        if( w > width ) memcpy(dst + width*4, src + (width-1)*4, 4);
+        const unsigned *src = (const unsigned*)pixels + (size_t)(y/n < height ? y/n : height-1) * width; unsigned *dst = (unsigned*)to + (size_t)y * w;
+        if( y % n ) { memcpy(dst, dst - w, w*4); continue; }
+        for( int x = 0; x < w; ++x ) dst[x] = src[x/n < width ? x/n : width-1];
     }
     SDL_LockMutex(rec_lock);
     ++rec_head; SDL_SignalCondition(rec_wake);
@@ -178,14 +180,14 @@ static char *rec_path;
 
 static int record_start_mp4() { // our own encoder
     char err[256];
-    rec_mp4 = mp4_open(rec_path, (rec_w+1) & ~1, (rec_h+1) & ~1, rec_fps, AUDIO_FREQUENCY, err, sizeof(err)); // yuv420p needs even sizes
+    rec_mp4 = mp4_open(rec_path, (rec_w*rec_zoom+1) & ~1, (rec_h*rec_zoom+1) & ~1, rec_fps, AUDIO_FREQUENCY, err, sizeof(err)); // yuv420p needs even sizes
     if( !rec_mp4 ) printf("%s\n", err);
     rec_audio_len = rec_voice_len = rec_frames = 0;
     if( !rec_mp4 ) return 0;
     if( !rec_lock ) rec_lock = SDL_CreateMutex(), rec_wake = SDL_CreateCondition();
     rec_head = rec_tail = rec_end = rec_failed = 0;
     rec_queue = calloc(REC_QUEUE, sizeof(*rec_queue));
-    for( rec_num_free = 0; rec_num_free < REC_PICTURES; ) rec_free[rec_num_free++] = malloc((size_t)((rec_w+1) & ~1) * ((rec_h+1) & ~1) * 4);
+    for( rec_num_free = 0; rec_num_free < REC_PICTURES; ) rec_free[rec_num_free++] = malloc((size_t)((rec_w*rec_zoom+1) & ~1) * ((rec_h*rec_zoom+1) & ~1) * 4);
     rec_thread = SDL_CreateThread(record_worker, "video", NULL);
     if( !rec_thread ) record_stop();
     return !!rec_thread;
@@ -196,7 +198,7 @@ int record_start(const char *outfile_mp4, int w, int h, int fps) {
     do_once atexit(record_stop);
 
     record_stop();
-    rec_w = w, rec_h = h, rec_fps = fps;
+    rec_w = w, rec_h = h, rec_fps = fps, rec_zoom = w <= 640 ? 2 : 1;
     free(rec_path), rec_path = STRDUP(outfile_mp4);
     #if !defined _WIN32
     signal(SIGPIPE, SIG_IGN); // encoder may quit at any time
@@ -213,14 +215,14 @@ int record_start(const char *outfile_mp4, int w, int h, int fps) {
                         //"-draw_mouse 1 "
                         "-threads 0 "
                         //"-vsync vfr "
-                        "-preset ultrafast " // collection of options that will provide a certain encoding speed [fast,ultrafast]
+                        "-preset %s "        // collection of options that will provide a certain encoding speed [fast,ultrafast]
                         // "-tune zerolatency " // change settings based upon the specifics of your input
-                        //"-crf 21 "           // range of the CRF scale [0(lossless)..23(default)..51(worst quality)]
+                        "-crf 18 "           // range of the CRF scale [0(lossless)..23(default)..51(worst quality)]
                         "-pix_fmt yuv420p "  // compatible with Windows Media Player and Quicktime
-                        "-vf \"pad=ceil(iw/2)*2:ceil(ih/2)*2\" " // yuv420p needs even sizes, and zx frames have 303 lines
+                        "-vf \"scale=iw*%d:ih*%d:flags=neighbor,pad=ceil(iw/2)*2:ceil(ih/2)*2\" " // yuv420p needs even sizes, and zx frames have 303 lines
                         "-c:a aac -b:a 192k "
                         "-y \"%s\"", ifdef(win32, ".exe", ""),
-                        fps, outfile_mp4);    // overwrite output file
+                        fps, rec_zoom > 1 ? "superfast" : "ultrafast", rec_zoom, rec_zoom, outfile_mp4);    // overwrite output file
 
             // -rtbufsize 100M (https://trac.ffmpeg.org/wiki/DirectShow#BufferingLatency) Prevent some frames in the buffer from being dropped.
             // -probesize 10M (https://www.ffmpeg.org/ffmpeg-formats.html#Format-Options) Set probing size in bytes, i.e. the size of the data to analyze to get stream information. A higher value will enable detecting more information in case it is dispersed into the stream, but will increase latency. Must be an integer not lesser than 32. It is 5000000 by default.

@@ -104,6 +104,8 @@ int ZX_ALTROMS = 0; // 0:(no, original), 1:(yes, custom)
 
 int ZX_MULTIFACE = 1; // 0:(no), 1:(yes, any kind)
 int ZX_HAL10H8 = 1; // 0:(good), 1:(faulty HAL10H8 chip, as used in 128/+2 models)
+int ZX_RECREATED = 0; // Recreated ZX Spectrum keyboard, in game mode
+int ZX_SHOTS = 0; // what pictures and videos show. bits. 0: crisp pixels, 1: TV look, 2: user interface too
 int ZX_PRINTUI = 0; // whether print UI yes/no in both screenshots and/or video records
 int ZX_SCALE = 0; // size of the machine picture. 0: largest one that fits, else x1,x2,x3... in real pixels. (replaces ZX_ZOOM, that was relative to desktop scaling)
 int ZX_SCALEUI = 0; // size of menus. same
@@ -231,7 +233,7 @@ char *ZX_SHADER = 0; // path to the custom shader file
     X(ZX_FN[6]) X(ZX_FN[7]) X(ZX_FN[8]) X(ZX_FN[9]) X(ZX_FN[10]) X(ZX_FN[11]) X(ZX_FN[12]) \
     X(ZX) \
     X(ZX_RF) \
-    X(ZX_CRT) \
+    X(ZX_CRT) X(ZX_SHOTS) X(ZX_RECREATED) \
     X(ZX_AY) \
     X(ZX_TURBOROM) \
     X(ZX_RUNAHEAD) \

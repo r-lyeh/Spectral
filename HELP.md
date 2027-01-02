@@ -18,6 +18,7 @@
 - **F5** saves and **F9** loads the last one. All of them, with moving pictures, are in ESC > *Save and load*. DEL removes one.
 - When you quit, your session is saved, and it goes on next time. See ESC > *More* > *Carry on next time*.
 - Those saves are for Spectral only. To go on in other emulators, use the *.szx* button in that page. Tape and disk are not in that file, so keep them at hand if the game loads more parts.
+- Pictures and videos have clean pixels. Turn *Crisp* off, in that page, to have the CRT or PAL look in them, and *UI* on to have the menus too.
 
 ## Keys
 | Key | What it does | Key | What it does |
@@ -39,6 +40,7 @@
 - **It does not load**: set *Fast forward* and *Turbo ROM* to off, in ESC > *Tape* > *Loading*. Or try another model, in ESC > *Machine*, or another version of it (CTRL+ENTER in the Library).
 - **Gamepad buttons are wrong for a game**: ESC > *Controls* > *Gamepad buttons*, and choose *Only for this game* before changing them.
 - **Joystick does nothing**: choose *Kempston* or *Sinclair* in the game, or another one in ESC > *Controls*.
+- **Recreated ZX Spectrum keyboard**: set it in game mode (layer A), and turn on ESC > *Controls* > *Recreated Spectrum*. CAPS SHIFT + 5678, 0 and SPACE are cursors, delete and back in the menus.
 - **Videos are too big**: put [ffmpeg](https://ffmpeg.org/) next to Spectral, or anywhere in your PATH.
 
 ## Where your files are
@@ -64,4 +66,4 @@ Drag `Spectral.mcpb` to Settings > Extensions, in Claude desktop. Then ask it to
 Other AI assistants: run `Spectral --mcp`. It is a MCP server over stdio.
 
 ## A game in a single file
-ESC > *More* > *Make a game .exe* writes a player with your game and your current options in it. Name of the file matters: `-CRT` and `-RF` select the TV look.
+ESC > *More* > *Make a game .exe* writes a player with your game and your current options in it. Name of the file matters: `-CRT`, `-PAL` and `-RF` select the TV look.

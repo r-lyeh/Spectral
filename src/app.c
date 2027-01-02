@@ -1,3 +1,5 @@
+#define SPECTRAL "v2.03-wip"
+
 /*
 int _getch();
 #include <string.h>
@@ -343,7 +345,6 @@ void loggers(int m);
 // [ ] XL1 (Compilation)
 #endif
 
-#define SPECTRAL "v2.02"
 
 #ifndef DEV
 #if NDEBUG >= 2
@@ -928,6 +929,7 @@ void input() {
     // pc keyboard
     readkeys();
     char* keys = keyboard();
+    os.recreated = ZX_RECREATED ? 1 + (browser || num_options) : 0;
 
     // zx keyboard+joysticks
     ZXKeyboardClear();
@@ -1007,6 +1009,9 @@ void input() {
             k(K)k(L)k(M)k(N)k(O)k(P)k(Q)k(R)k(S)k(T)\
             k(U)k(V)k(W)k(X)k(Y)k(Z)
         #define K(x) if(keys[ 0[#x] ]) ZXKey(ZX_##x);
+
+        int recreated = 0; for( int k = ZX_0; k <= ZX_SYMB; ++k ) if( os.zx[k] ) ZXKey(k), recreated = 1;
+        if( recreated ) {} else // real keys: nothing to guess
 
 #if 1 // ZX_USE_HOST_KEYBOARD
         if( PC(cpu) < 0x4000 && is_basic_mode() ) {
@@ -1318,6 +1323,7 @@ int main() {
         char *ini = readfile(va("%.*s.ini", (int)strlen(__argv[0])-4*!!strendi(__argv[0], ".exe"), __argv[0]), NULL);
         if( ini ) player_config(ini), free(ini);
         int rf = !!strstri(__argv[0], "-rf"), crt = !!strstri(__argv[0], "-crt");
+        const char *pal = strstri(__argv[0], "-pal"); if( pal && (pal[4] == '.' || pal[4] == '-' || !pal[4]) ) crt = 2; // but not -palace
         if( rf || crt ) ZX_RF = rf, ZX_CRT = crt; // name wins
     }
 
@@ -1992,11 +1998,11 @@ if( together ) {
             break; case 'SAVE':   save_game();
             break; case 'LOAD':   saves_all = 0, saves_sync(), save_load(0);
 
-            break; case 'PIC':  cmdkey = 'PIC2', ZX_PRINTUI = menu_shots_ui ^ (!!key_pressed( TK_SHIFT)); // resend screenshot cmd
+            break; case 'PIC':  cmdkey = 'PIC2', ZX_PRINTUI = (ZX_SHOTS >> 1 & 1) ^ (!!key_pressed( TK_SHIFT)); // resend screenshot cmd
             break; case 'PIC_': cmdkey = 'PIC2', ZX_PRINTUI = 1 ^ (!!key_pressed( TK_SHIFT)); // resend screenshot cmd
             break; case 'PIC2':
             break; case 'SZX':  menu_tell(szx_export(menu_media_title()) ? "Saved for other emulators." : "Cannot write it.");
-            break; case 'REC':  cmdkey = 'REC2', ZX_PRINTUI = menu_shots_ui ^ (!!key_pressed( TK_SHIFT)); // resend recording cmd
+            break; case 'REC':  cmdkey = 'REC2', ZX_PRINTUI = (ZX_SHOTS >> 1 & 1) ^ (!!key_pressed( TK_SHIFT)); // resend recording cmd
             break; case 'REC_': cmdkey = 'REC2', ZX_PRINTUI = 1 ^ (!!key_pressed( TK_SHIFT)); // resend recording cmd
             break; case 'REC2':
 
@@ -2143,6 +2149,8 @@ if( together ) {
                         write_exe(va("%s-CRT.%s", pathgame, ext), exe, exelen + 16 + gamelen);
                         write_exe(va("%s-CRT-RF.%s", pathgame, ext), exe, exelen + 16 + gamelen);
                         write_exe(va("%s-RF.%s", pathgame, ext), exe, exelen + 16 + gamelen);
+                        write_exe(va("%s-PAL.%s", pathgame, ext), exe, exelen + 16 + gamelen);
+                        write_exe(va("%s-PAL-RF.%s", pathgame, ext), exe, exelen + 16 + gamelen);
                     }
                     else {
                         ui_alert("<\2Oops!\7\n\nCannot create output executable.");
@@ -2633,26 +2641,35 @@ int gui(const char *status) {
 }
 
 int rec(Tigr *canvas) {
+    static int tv_video, tv_picture, tv_ui; // those with TV look. they come one frame later
+    int tv = (ZX_SHOTS & 1) && video_can_capture();
     // screenshots
     if( cmdkey == 'PIC2' ) {
-        screenshot( window_title(NULL), canvas );
-        play('cam', 1);
+        if( tv ) tv_picture = 1;
+        else screenshot( window_title(NULL), canvas ), play('cam', 1);
     }
     // videos
     if( cmdkey == 'REC2' ) {
         if( record_enabled() ) record_stop(), play('tape', 0), menu_tell("Video saved.");
         else {
             char *mp4 = STRDUP(va("%s.mp4", shot_name(window_title(NULL), "mp4", "mpg")));
-            int encoder = record_start(mp4, canvas->w, canvas->h, 50);
+            int w = canvas->w, h = canvas->h;
+            if( (tv_video = tv) ) tv_ui = ZX_PRINTUI, window_shot_tv(1), w = video.cap_w, h = video.cap_h;
+            int encoder = record_start(mp4, w, h, 50);
             free(mp4);
             if( encoder ) play('tape', 1);
             // no system dialogs in here: they stay behind a full screen window, and wait for the user
             menu_tell(encoder ? "Recording. Do it again to stop." : "Cannot write a video in this folder.");
         }
     }
+    tv_video = tv_video && record_enabled();
+    video.cap_layers = tv_video ? tv_ui : ZX_PRINTUI;
+    Tigr *shot = window_shot_tv(tv_video || tv_picture);
+    if( tv_picture && shot ) screenshot( window_title(NULL), shot ), play('cam', 1), tv_picture = 0;
     // video
     if( record_enabled() ) {
-        record_frame( canvas->pix, canvas->w, canvas->h );
+        if( !tv_video ) record_frame( canvas->pix, canvas->w, canvas->h );
+        else if( shot ) record_frame( shot->pix, shot->w, shot->h );
     }
     return 1;
 }

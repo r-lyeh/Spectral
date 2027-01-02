@@ -500,6 +500,7 @@ static void menu_page_controls() {
     menu_link(JOYSTICK_STR, "Gamepad buttons", NULL, "Bindings for each button.", PG_PAD);
     menu_link(IC_F, "Function keys", NULL, "F1 to F12.", PG_KEYS);
     menu_link(IC_K, "Typing", NULL, "Letters, tokens and clipboard.", PG_TYPING);
+    menu_onoff(IC_K, "Recreated Spectrum", &ZX_RECREATED, "Bluetooth keyboard in game mode (A)");
     if( menu_row(IC_BACK, "Back to normal", NULL, "Joysticks as they came.|ENTER Undo") ) {
         static const int normal[5] = { 1|2|16, 4, 8, 0, 0 };
         for( int k = 0; k < 5; ++k ) ZX_JOYSTICKS[k] = normal[k], ZX_JOYSTICKS_AUTOFIRE[k] = 0;
@@ -632,10 +633,10 @@ void menu_frame() { // everything that is drawn on top of the machine
         if( browser && menu.lazy && time_ns() > menu.lazy_at ) menu_flush();
     } else {
         menu_strip();
-        if( ZX_FPSCOUNTER ) { // real speed, and how many times faster than a real one
+        if( ZX_FPSCOUNTER ) { // real speed, and how many times faster than a real one. other corner is for rec and replay icons
             const char *t = va("%d fps  x%.1f", (int)(ZX_FPS + 0.5f), ZX_FPS / 50);
-            int w = menu_width(t); tigrFill(ui, _320 - w - 10, 3, w + 7, 13, ui_00);
-            menu_print(_320 - w - 6, 6, menu_white(), t);
+            int w = menu_width(t); tigrFill(ui, 3, 3, w + 7, 13, ui_00);
+            menu_print(7, 6, menu_white(), t);
         }
         draw_tape_counter();
         if( ZX_LENSLOK ) menu_line("Point at the code.|Right-click to close");

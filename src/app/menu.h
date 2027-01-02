@@ -111,7 +111,6 @@ static struct menu {
 
 enum { MENU_PAPER = 254 };
 static int menu_paper = 255;   // alpha of the background of a page. panels need to tell it from everything else. see: app/menu_slide.h
-static int menu_shots_ui;      // pictures and videos show the menus too
 static int menu_pad_listening; // PG_PAD: next key is for a gamepad button
 
 static int menu_height() { return _240 - MENU_FOOT; }
@@ -203,6 +202,7 @@ static void menu_foot(int alpha) {
     tigrFill(ui, 0,y, _320,MENU_FOOT, paper);
     tigrFill(ui, 0,y, _320,1, ui_ff);
     int w = told ? 0 : menu_width(menu.keys);
+    if( w && menu_width(menu.line) > _320 - 38 - w ) w = 0; // no room for both
     if( w ) menu_print(_320 - 14 - w, y + 7, menu_gray(), menu.keys);
     menu_print(MENU_X + 4, y + 7, menu_white(), menu_fit(told ? menu.told : menu.line, _320 - 28 - (w ? w + 10 : 0)));
 }
